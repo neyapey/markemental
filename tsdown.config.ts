@@ -1,4 +1,4 @@
-import { defineConfig } from "tsup";
+import { defineConfig } from "tsdown";
 
 export default defineConfig({
   entry: ["src/index.ts"],
@@ -8,4 +8,5 @@ export default defineConfig({
   clean: true,
   treeshake: true,
   target: "es2022",
+  outExtensions: ({ format }) => (format === "es" ? { js: ".js", dts: ".d.ts" } : undefined),
 });
