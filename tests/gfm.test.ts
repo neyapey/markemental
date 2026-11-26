@@ -1,13 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { createCommonMarkPipeline, createGFMPipeline, type BlockSanitizer } from "../src/index";
-import { makeTestDom } from "./helpers";
+import {
+  createCommonMarkStream,
+  createGFMStream,
+  type BlockNode,
+  type InlineNode,
+} from "../src/index";
+import { makeTestDom, writeAll } from "./helpers";
 
 async function renderGfm(markdown: string): Promise<string> {
   const { document, target, html } = makeTestDom();
-  const pipeline = createGFMPipeline(target, document, {});
-  await pipeline.push(markdown);
-  await pipeline.flush();
+  await writeAll(createGFMStream(target, document, {}), [markdown]);
   return html();
+}
+
+function inlineText(inlines: InlineNode[]): string {
+  return inlines.map((node) => (node.kind === "text" ? node.text : "")).join("");
 }
 
 describe("gfm tables", () => {
@@ -51,9 +58,7 @@ describe("gfm strikethrough", () => {
 
   it("stays literal under CommonMark", async () => {
     const { document, target, html } = makeTestDom();
-    const pipeline = createCommonMarkPipeline(target, document, {});
-    await pipeline.push("~~struck~~\n");
-    await pipeline.flush();
+    await writeAll(createCommonMarkStream(target, document, {}), ["~~struck~~\n"]);
     expect(html()).toBe("<p>~~struck~~</p>");
   });
 });
@@ -61,9 +66,7 @@ describe("gfm strikethrough", () => {
 describe("gfm graceful degradation", () => {
   it("renders table syntax as a literal paragraph under CommonMark", async () => {
     const { document, target, html } = makeTestDom();
-    const pipeline = createCommonMarkPipeline(target, document, {});
-    await pipeline.push("| a | b |\n|---|---|\n| 1 | 2 |\n");
-    await pipeline.flush();
+    await writeAll(createCommonMarkStream(target, document, {}), ["| a | b |\n|---|---|\n| 1 | 2 |\n"]);
     expect(html()).toBe("<p>| a | b | |---|---| | 1 | 2 |</p>");
   });
 
@@ -75,42 +78,51 @@ describe("gfm graceful degradation", () => {
 });
 
 describe("gfm sanitizer", () => {
-  it("passes every rendered block node through the sanitizer", async () => {
+  it("passes every committed node through the sanitizer", async () => {
     const { document, target, html } = makeTestDom();
-    const seen: Array<string | null> = [];
-    const sanitizer: BlockSanitizer = (node) => {
-      seen.push(node.textContent);
-      return node;
-    };
-    const pipeline = createGFMPipeline(target, document, { sanitizer });
-    await pipeline.push("# a\n\nb\n");
-    await pipeline.flush();
-    expect(seen).toEqual(["a", "b"]);
+    const seen: string[] = [];
+    await writeAll(
+      createGFMStream(target, document, {
+        sanitizer: (node) => {
+          seen.push(node.kind);
+          return node;
+        },
+      }),
+      ["# a\n\nb\n"],
+    );
+    expect(seen).toEqual(["heading", "paragraph"]);
     expect(html()).toBe("<h1>a</h1><p>b</p>");
   });
 
   it("appends the node returned by the sanitizer", async () => {
     const { document, target, html } = makeTestDom();
-    const pipeline = createGFMPipeline(target, document, {
-      sanitizer: () => document.createTextNode("[redacted]"),
-    });
-    await pipeline.push("# a\n\nb\n");
-    await pipeline.flush();
-    expect(html()).toBe("[redacted][redacted]");
+    const redacted: BlockNode = {
+      kind: "paragraph",
+      inlines: [{ kind: "text", text: "[redacted]" }],
+    };
+    await writeAll(createGFMStream(target, document, { sanitizer: () => redacted }), ["# a\n\nb\n"]);
+    expect(html()).toBe("<p>[redacted]</p><p>[redacted]</p>");
   });
 
-  it("sanitizes GFM tables", async () => {
+  it("sanitizes GFM tables piece by piece", async () => {
     const { document, target, html } = makeTestDom();
-    const seen: Array<string | null> = [];
-    const pipeline = createGFMPipeline(target, document, {
-      sanitizer: (node) => {
-        seen.push(node.textContent);
-        return node;
-      },
-    });
-    await pipeline.push("| a |\n|---|\n| 1 |\n");
-    await pipeline.flush();
-    expect(seen).toEqual(["a", "1"]);
+    const seen: string[] = [];
+    await writeAll(
+      createGFMStream(target, document, {
+        sanitizer: (node) => {
+          if (node.kind === "table") {
+            seen.push(`table:${node.head.map((cell) => inlineText(cell.inlines)).join(",")}`);
+          } else if (node.kind === "tableRow") {
+            seen.push(`row:${node.cells.map((cell) => inlineText(cell.inlines)).join(",")}`);
+          } else {
+            seen.push(node.kind);
+          }
+          return node;
+        },
+      }),
+      ["| a |\n|---|\n| 1 |\n"],
+    );
+    expect(seen).toEqual(["table:a", "row:1"]);
     expect(html()).toContain("<table>");
   });
 });

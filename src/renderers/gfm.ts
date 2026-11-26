@@ -1,8 +1,8 @@
-import { DOMDocumentLike, DOMNodeLike } from "../core/types/dom-like";
-import { MarkdownRenderer } from "../core/types/renderer";
-import { RenderTarget } from "../core/types/target";
-import { CommonMarkRenderer, CommonMarkRenderOptions } from "./commonmark";
-import { appendInline } from "./parser/inline";
+import { MarkdownRenderer } from "../core/contracts/renderer";
+import { BlockId, Target } from "../core/contracts/target";
+import { BlockNode, ChildNode, TableCell } from "../core/models/nodes";
+import { CommonMarkRenderer, CommonMarkRendererConfig } from "./commonmark";
+import { parseInline } from "./parser/inline";
 import { GFMState, type ParseFragment } from "./renderer-state";
 import { parseTableAlignment, splitTableRow, type TableAlignment } from "./parser/blocks";
 
@@ -17,21 +17,16 @@ import { parseTableAlignment, splitTableRow, type TableAlignment } from "./parse
  *
  * @public
  */
-export class GFMRenderer extends CommonMarkRenderer implements MarkdownRenderer {
-  /** Rendering options. */
-  readonly options: GFMRenderOptions;
-  private _table: { body: DOMNodeLike; aligns: Array<TableAlignment | null>; width: number } | null = null;
+export class GFMRenderer extends CommonMarkRenderer implements MarkdownRenderer<GFMRendererConfig> {
+  private _table: { id: BlockId; aligns: Array<TableAlignment | null>; width: number } | null = null;
 
   /**
-   * @param target - Destination for rendered output, from
-   * `createRenderTarget`. Pass `requestAnimationFrame` there to batch
-   * writes on animation frames, or nothing for synchronous writes.
-   * @param doc - Document used to create nodes.
-   * @param opts - GFM rendering options.
+   * @param target - Destination for rendered output, from `createDOMTarget`
+   * or a custom `Target` implementation.
+   * @param config - GFM rendering config.
    */
-  constructor(target: RenderTarget, doc: DOMDocumentLike, opts: GFMRenderOptions) {
-    super(target, doc, opts);
-    this.options = opts;
+  constructor(target: Target, config: GFMRendererConfig) {
+    super(target, config);
   }
 
   /**
@@ -85,22 +80,12 @@ export class GFMRenderer extends CommonMarkRenderer implements MarkdownRenderer 
     const header = splitTableRow(headLine);
     const aligns = splitTableRow(delimLine).map(parseTableAlignment);
     const width = header.length;
-    const table = this._doc.createElement("table");
-    const head = this._doc.createElement("thead");
-    const headRow = this._doc.createElement("tr");
-    for (let col = 0; col < width; col++) {
-      const cell = this._doc.createElement("th");
-      const align = aligns[col] ?? null;
-      if (align !== null) cell.setAttribute?.("align", align);
-      appendInline(cell, header[col] ?? "", this._doc, true);
-      headRow.appendChild(cell);
-    }
-    head.appendChild(headRow);
-    table.appendChild(head);
-    const body = this._doc.createElement("tbody");
-    table.appendChild(body);
-    this._commit(table, null);
-    this._table = { body, aligns, width };
+    const head: TableCell[] = header.map((text, col) => ({
+      inlines: parseInline(text, true),
+      align: aligns[col] ?? null,
+    }));
+    const id = this._target.appendBlock(this._sanitize<BlockNode>({ kind: "table", head }));
+    this._table = { id, aligns, width };
   }
 
   /**
@@ -111,21 +96,21 @@ export class GFMRenderer extends CommonMarkRenderer implements MarkdownRenderer 
   protected _applyTableRow(line: string): void {
     const table = this._table;
     if (table === null) return;
-    const cells = splitTableRow(line);
-    const row = this._doc.createElement("tr");
+    const texts = splitTableRow(line);
+    const cells: TableCell[] = [];
     for (let col = 0; col < table.width; col++) {
-      const cell = this._doc.createElement("td");
-      const align = table.aligns[col] ?? null;
-      if (align !== null) cell.setAttribute?.("align", align);
-      appendInline(cell, cells[col] ?? "", this._doc, true);
-      row.appendChild(cell);
+      cells.push({
+        inlines: parseInline(texts[col] ?? "", true),
+        align: table.aligns[col] ?? null,
+      });
     }
-    for (let col = table.width; col < cells.length; col++) {
-      const cell = this._doc.createElement("td");
-      appendInline(cell, cells[col] as string, this._doc, true);
-      row.appendChild(cell);
+    for (let col = table.width; col < texts.length; col++) {
+      cells.push({ inlines: parseInline(texts[col] as string, true), align: null });
     }
-    this._commit(row, table.body);
+    this._target.appendChild(
+      table.id,
+      this._sanitize<ChildNode>({ kind: "tableRow", cells }),
+    );
   }
 
   /**
@@ -137,8 +122,8 @@ export class GFMRenderer extends CommonMarkRenderer implements MarkdownRenderer 
 }
 
 /**
- * Options for {@link GFMRenderer}.
+ * Config for {@link GFMRenderer}.
  *
  * @public
  */
-export type GFMRenderOptions = CommonMarkRenderOptions;
+export type GFMRendererConfig = CommonMarkRendererConfig;

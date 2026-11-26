@@ -2,18 +2,19 @@
 
 > **Note:** This project is still under active development. APIs may change between releases.
 
-Incremental modular markdown renderer. Push markdown in arbitrarily-sized chunks and complete blocks render to the target as they arrive, instead of waiting for the full document.
+Incremental modular markdown renderer. Write markdown to a `WritableStream` in arbitrarily-sized chunks and complete blocks render to the target as they arrive, instead of waiting for the full document.
 
-Two pipelines cover the GFM/CommonMark flavors, and the environment is implicit: the same code drives a live page in the browser and lightweight DOMs like linkedom on the server through a minimal `DOMNodeLike` interface.
+Two stream factories cover the GFM/CommonMark flavors, and the environment is implicit: the same code drives a live page in the browser and lightweight DOMs like linkedom on the server through a minimal `DOMNodeLike` interface.
 
 ## Features
 
-- Streaming input: `push()` chunks as they arrive, `flush()` the remainder.
+- Streaming input: `write()` chunks as they arrive, `close()` the remainder — or `pipeTo` a response body straight in.
 - Incremental commit: tables render row-by-row from the delimiter row on, and lists item-by-item, instead of waiting for the whole block.
 - Blocks: headings, paragraphs, fenced code, bullet and ordered lists, blockquotes, thematic breaks.
 - Inlines: emphasis, strong, inline code, links, images, autolinks, escapes, hard breaks.
 - GFM extras: tables (with column alignment) and strikethrough; CommonMark has no tables, so table syntax renders as plain paragraph text.
-- Pipelines batch DOM writes on `requestAnimationFrame` when given a scheduler.
+- Targets batch DOM writes on `requestAnimationFrame` when given a scheduler.
+- Reusable streams: retarget a live stream or swap renderer config mid-stream.
 
 ## Install
 
@@ -32,58 +33,67 @@ npm install linkedom
 Render a streamed response into a live page:
 
 ```ts
-import { createGFMPipeline } from "markemental";
+import { createGFMStream } from "markemental";
 
-const pipeline = createGFMPipeline(
+const stream = createGFMStream(
   document.getElementById("out")!,
   document,
   {},
   requestAnimationFrame,
 );
 
+const writer = stream.getWriter();
 for await (const chunk of streamResponse()) {
-  await pipeline.push(chunk);
+  await writer.write(chunk);
 }
-await pipeline.flush();
+await writer.close();
+writer.releaseLock();
+```
+
+Or pipe a byte stream straight in (decode it to text first — the stream consumes unicode strings):
+
+```ts
+await textStream.pipeTo(createGFMStream(target, document, {}));
 ```
 
 Render on the server with linkedom:
 
 ```ts
 import { parseHTML } from "linkedom";
-import { createGFMPipeline } from "markemental";
+import { createGFMStream } from "markemental";
 
 const { document } = parseHTML("<div></div>");
 const target = document.querySelector("div")!;
-const pipeline = createGFMPipeline(target, document, {});
+const stream = createGFMStream(target, document, {});
 
-await pipeline.push("# Hello\n\nWorld\n");
-await pipeline.flush();
+const writer = stream.getWriter();
+await writer.write("# Hello\n\nWorld\n");
+await writer.close();
+writer.releaseLock();
 console.log(target.innerHTML);
 ```
 
-Pick a pipeline by flavor:
+Pick a stream by flavor:
 
 | Factory | Flavor |
 |---|---|
-| `createGFMPipeline` | GFM |
-| `createCommonMarkPipeline` | CommonMark |
+| `createGFMStream` | GFM |
+| `createCommonMarkStream` | CommonMark |
 
-The trailing partial block is held back until more input completes it or `flush()` runs. Tables commit once the delimiter row arrives and lists commit per item, so large blocks render progressively. Pushing after `flush()` throws. See the TSDoc on each factory for details.
+The trailing partial block is held back until more input completes it or the stream closes. Tables commit once the delimiter row arrives and lists commit per item, so large blocks render progressively. Writes after close reject with the platform's native error. See the TSDoc on each factory for details.
 
-## Custom renderers
+## Custom renderers and targets
 
-Implement `MarkdownRenderer` to bring your own flavor or wrap a third-party parser, and compose it with any target through `createMarkdownPipeline`:
+Renderers consume lines and commit flavor-agnostic AST nodes to a target; they never touch the DOM. Implement `MarkdownRenderer<YourConfig>` to bring your own flavor or wrap a third-party parser, and compose it with any target through `createMarkdownStream`:
 
 ```ts
-import { createMarkdownPipeline, createRenderTarget } from "markemental";
+import { createDOMTarget, createMarkdownStream } from "markemental";
 
-const pipeline = createMarkdownPipeline(
-  new MyRenderer(createRenderTarget(document.getElementById("out")!), document),
-);
+const target = createDOMTarget(document, document.getElementById("out")!);
+const stream = createMarkdownStream(new MyRenderer(target, {}), target);
 ```
 
-The pipeline splits pushed chunks into lines and feeds them to the renderer one at a time; the renderer owns its target, document, and parse state. See the TSDoc on `createMarkdownPipeline` and `MarkdownRenderer` for details.
+A custom renderer owns its constructor and parse state, and implements `writeLine`, `flush`, `setTarget`, and `setConfig`. A custom target implements the same `Target` interface as the DOM targets: `appendBlock`, `updateBlock`, `replaceBlock`, `appendChild`, `updateChild`, and `flush`. See the TSDoc on `createMarkdownStream`, `MarkdownRenderer`, and `Target` for details.
 
 ## MVP limitations
 

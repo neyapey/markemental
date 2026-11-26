@@ -35,7 +35,7 @@ export interface Block {
   language?: string;
   /**
    * Number of source lines this block was parsed from, used to hold back a
-   * trailing partial block across `push` calls.
+   * trailing partial block across writes.
    */
   sourceLineCount: number;
 }

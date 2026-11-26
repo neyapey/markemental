@@ -1,4 +1,4 @@
-import { Block } from "../core/types/block";
+import { Block } from "../core/models/block";
 import {
   fenceCloses,
   hasOpenFence,

@@ -14,6 +14,21 @@ export function makeTestDom(): { document: DOMDocumentLike; target: DOMNodeLike;
   };
 }
 
+/** One document with independent containers, for multi-target tests. */
+export function makeTestDocument(): {
+  document: DOMDocumentLike;
+  container: () => { node: DOMNodeLike; html: () => string };
+} {
+  const { document } = parseHTML("<div></div>");
+  return {
+    document,
+    container: () => {
+      const node = document.createElement("div");
+      return { node, html: () => (node as unknown as { innerHTML: string }).innerHTML };
+    },
+  };
+}
+
 /** Controllable requestAnimationFrame stand-in. */
 export function makeTestRaf(): { raf: RAF; runFrames: () => void; pendingFrames: () => number } {
   const callbacks: Array<(time: number) => void> = [];
@@ -28,4 +43,26 @@ export function makeTestRaf(): { raf: RAF; runFrames: () => void; pendingFrames:
     },
     pendingFrames: () => callbacks.length,
   };
+}
+
+/** Write every chunk through a stream, then close it. */
+export async function writeAll(stream: WritableStream<string>, chunks: string[]): Promise<void> {
+  const writer = stream.getWriter();
+  try {
+    for (const chunk of chunks) await writer.write(chunk);
+    await writer.close();
+  } finally {
+    writer.releaseLock();
+  }
+}
+
+/** Minimal pull-driven ReadableStream over a fixed chunk array. */
+export function chunkStream(chunks: string[]): ReadableStream<string> {
+  let i = 0;
+  return new ReadableStream<string>({
+    pull(controller) {
+      if (i < chunks.length) controller.enqueue(chunks[i++] as string);
+      else controller.close();
+    },
+  });
 }
