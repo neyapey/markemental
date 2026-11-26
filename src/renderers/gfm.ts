@@ -1,6 +1,6 @@
 import { MarkdownRenderer } from "../core/contracts/renderer";
 import { BlockId, Target } from "../core/contracts/target";
-import { BlockNode, ChildNode, TableCell } from "../core/models/nodes";
+import { TableCell } from "../core/models/nodes";
 import { CommonMarkRenderer, CommonMarkRendererConfig } from "./commonmark";
 import { parseInline } from "./parser/inline";
 import { GFMState, type ParseFragment } from "./renderer-state";
@@ -84,7 +84,7 @@ export class GFMRenderer extends CommonMarkRenderer implements MarkdownRenderer<
       inlines: parseInline(text, true),
       align: aligns[col] ?? null,
     }));
-    const id = this._target.appendBlock(this._sanitize<BlockNode>({ kind: "table", head }));
+    const id = this._target.appendBlock({ kind: "table", head });
     this._table = { id, aligns, width };
   }
 
@@ -107,10 +107,7 @@ export class GFMRenderer extends CommonMarkRenderer implements MarkdownRenderer<
     for (let col = table.width; col < texts.length; col++) {
       cells.push({ inlines: parseInline(texts[col] as string, true), align: null });
     }
-    this._target.appendChild(
-      table.id,
-      this._sanitize<ChildNode>({ kind: "tableRow", cells }),
-    );
+    this._target.appendChild(table.id, { kind: "tableRow", cells });
   }
 
   /**

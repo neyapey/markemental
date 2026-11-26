@@ -108,7 +108,7 @@ describe("commonmark sanitizer", () => {
     const { document, target, html } = makeTestDom();
     const seen: string[] = [];
     await writeAll(
-      createCommonMarkStream(target, document, {
+      createCommonMarkStream(target, document, {}, {
         sanitizer: (node) => {
           seen.push(node.kind);
           return node;

@@ -214,7 +214,7 @@ describe("animated DOMTarget", () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
     const { raf, runFrames, pendingFrames } = makeTestRaf();
-    const target = createDOMTarget(document, node, raf);
+    const target = createDOMTarget(document, node, { raf });
     target.appendBlock({ kind: "paragraph", inlines: text("a") });
     expect(html()).toBe("");
     expect(pendingFrames()).toBe(1);
@@ -227,7 +227,7 @@ describe("animated DOMTarget", () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
     const { raf, runFrames } = makeTestRaf();
-    const target = createDOMTarget(document, node, raf);
+    const target = createDOMTarget(document, node, { raf });
     const id = target.appendBlock({ kind: "paragraph", inlines: text("a") });
     target.updateBlock(id, { kind: "paragraph", inlines: text("b") });
     const list = target.appendBlock({ kind: "list", ordered: false });
@@ -241,7 +241,7 @@ describe("animated DOMTarget", () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
     const { raf, runFrames } = makeTestRaf();
-    const target = createDOMTarget(document, node, raf);
+    const target = createDOMTarget(document, node, { raf });
     const table = target.appendBlock({
       kind: "table",
       head: [{ inlines: text("a"), align: null }],
@@ -262,7 +262,7 @@ describe("animated DOMTarget", () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
     const { raf, runFrames } = makeTestRaf();
-    const target = createDOMTarget(document, node, raf);
+    const target = createDOMTarget(document, node, { raf });
     target.appendBlock({ kind: "paragraph", inlines: text("a") });
     const flushed = target.flush();
     runFrames();
@@ -274,7 +274,7 @@ describe("animated DOMTarget", () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
     const { raf } = makeTestRaf();
-    const target = createDOMTarget(document, node, raf);
+    const target = createDOMTarget(document, node, { raf });
     await target.flush();
     expect(html()).toBe("");
   });
@@ -283,10 +283,63 @@ describe("animated DOMTarget", () => {
     const { document, container } = makeTestDocument();
     const { node } = container();
     const { raf } = makeTestRaf();
-    const target = createDOMTarget(document, node, raf);
+    const target = createDOMTarget(document, node, { raf });
     expect(() => target.updateBlock("nope", { kind: "paragraph", inlines: [] })).toThrow(
       "Unknown block id",
     );
+    await target.flush();
+  });
+});
+
+describe("target sanitizer", () => {
+  it("sanitizes every committed node on the sync target", async () => {
+    const { document, container } = makeTestDocument();
+    const { node, html } = container();
+    const seen: string[] = [];
+    const target = createDOMTarget(document, node, {
+      sanitizer: (n) => {
+        seen.push(n.kind);
+        return n;
+      },
+    });
+    const list = target.appendBlock({ kind: "list", ordered: false });
+    target.appendChild(list, { kind: "listItem", inlines: text("a") });
+    target.appendBlock({ kind: "paragraph", inlines: text("b") });
+    await target.flush();
+    expect(seen).toEqual(["list", "listItem", "paragraph"]);
+    expect(html()).toBe("<ul><li>a</li></ul><p>b</p>");
+  });
+
+  it("commits the node returned by the sanitizer", async () => {
+    const { document, container } = makeTestDocument();
+    const { node, html } = container();
+    const target = createDOMTarget(document, node, {
+      sanitizer: (n) =>
+        n.kind === "paragraph" ? { kind: "paragraph", inlines: text("[redacted]") } : n,
+    });
+    target.appendBlock({ kind: "paragraph", inlines: text("secret") });
+    await target.flush();
+    expect(html()).toBe("<p>[redacted]</p>");
+  });
+
+  it("sanitizes animated updates at commit time", async () => {
+    const { document, container } = makeTestDocument();
+    const { node, html } = container();
+    const { raf, runFrames } = makeTestRaf();
+    const seen: string[] = [];
+    const target = createDOMTarget(document, node, {
+      raf,
+      sanitizer: (n) => {
+        seen.push(n.kind);
+        return n;
+      },
+    });
+    target.appendBlock({ kind: "paragraph", inlines: text("a") });
+    // The sanitizer runs when the node commits, not when the frame lands.
+    expect(seen).toEqual(["paragraph"]);
+    expect(html()).toBe("");
+    runFrames();
+    expect(html()).toBe("<p>a</p>");
     await target.flush();
   });
 });

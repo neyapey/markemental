@@ -1,5 +1,5 @@
 import { DOMDocumentLike, DOMNodeLike } from "../core/contracts/dom-like";
-import { BlockId, Target } from "../core/contracts/target";
+import { BlockId, BlockSanitizer, Target } from "../core/contracts/target";
 import { BlockNode, ChildNode } from "../core/models/nodes";
 import { childAttachPoint, materializeBlock, materializeChild } from "./materialize";
 
@@ -23,16 +23,19 @@ interface TargetEntry {
 export class DOMTarget implements Target {
   private _container: DOMNodeLike;
   private _doc: DOMDocumentLike;
+  private _sanitizer: BlockSanitizer | undefined;
   private _entries = new Map<BlockId, TargetEntry>();
   private _nextId = 0;
 
   /**
    * @param targetNode - Container node receiving rendered output.
    * @param document - Document used to create nodes.
+   * @param sanitizer - Optional sanitizer applied to every committed node.
    */
-  constructor(targetNode: DOMNodeLike, document: DOMDocumentLike) {
+  constructor(targetNode: DOMNodeLike, document: DOMDocumentLike, sanitizer?: BlockSanitizer) {
     this._container = targetNode;
     this._doc = document;
+    this._sanitizer = sanitizer;
   }
 
   /**
@@ -42,9 +45,10 @@ export class DOMTarget implements Target {
    * @returns Id addressing the appended block.
    */
   appendBlock(block: BlockNode): BlockId {
-    const node = materializeBlock(this._doc, block);
+    const clean = this._sanitize(block);
+    const node = materializeBlock(this._doc, clean);
     this._container.appendChild(node);
-    return this._store(node, this._container, childAttachPoint(node, block));
+    return this._store(node, this._container, childAttachPoint(node, clean));
   }
 
   /**
@@ -55,10 +59,11 @@ export class DOMTarget implements Target {
    */
   updateBlock(id: BlockId, block: BlockNode): void {
     const entry = this._must(id);
-    const fresh = materializeBlock(this._doc, block);
+    const clean = this._sanitize(block);
+    const fresh = materializeBlock(this._doc, clean);
     entry.parent.replaceChild(fresh, entry.node);
     entry.node = fresh;
-    entry.attach = childAttachPoint(fresh, block);
+    entry.attach = childAttachPoint(fresh, clean);
   }
 
   /**
@@ -70,10 +75,11 @@ export class DOMTarget implements Target {
    */
   replaceBlock(id: BlockId, block: BlockNode): BlockId {
     const entry = this._must(id);
-    const fresh = materializeBlock(this._doc, block);
+    const clean = this._sanitize(block);
+    const fresh = materializeBlock(this._doc, clean);
     entry.parent.replaceChild(fresh, entry.node);
     this._entries.delete(id);
-    return this._store(fresh, entry.parent, childAttachPoint(fresh, block));
+    return this._store(fresh, entry.parent, childAttachPoint(fresh, clean));
   }
 
   /**
@@ -85,7 +91,7 @@ export class DOMTarget implements Target {
    */
   appendChild(parentId: BlockId, child: ChildNode): BlockId {
     const parent = this._must(parentId);
-    const node = materializeChild(this._doc, child);
+    const node = materializeChild(this._doc, this._sanitize(child));
     parent.attach.appendChild(node);
     return this._store(node, parent.attach, node);
   }
@@ -103,7 +109,7 @@ export class DOMTarget implements Target {
     if (entry.parent !== parent.attach) {
       throw new Error(`updateChild: ${childId} is not a child of ${parentId}`);
     }
-    const fresh = materializeChild(this._doc, child);
+    const fresh = materializeChild(this._doc, this._sanitize(child));
     entry.parent.replaceChild(fresh, entry.node);
     entry.node = fresh;
     entry.attach = fresh;
@@ -113,6 +119,10 @@ export class DOMTarget implements Target {
    * Nothing to wait for: synchronous targets hold every update already.
    */
   flush(): void {}
+
+  private _sanitize<T extends BlockNode | ChildNode>(node: T): T {
+    return (this._sanitizer === undefined ? node : this._sanitizer(node)) as T;
+  }
 
   private _must(id: BlockId): TargetEntry {
     const entry = this._entries.get(id);

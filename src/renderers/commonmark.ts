@@ -1,7 +1,7 @@
 import { MarkdownRenderer } from "../core/contracts/renderer";
 import { BlockId, Target } from "../core/contracts/target";
 import { Block } from "../core/models/block";
-import { BlockNode, ChildNode, HeadingLevel, InlineNode } from "../core/models/nodes";
+import { BlockNode, HeadingLevel, InlineNode } from "../core/models/nodes";
 import { CommonMarkState, type ParseFragment } from "./renderer-state";
 import { parseInline, splitHardBreak } from "./parser/inline";
 
@@ -19,10 +19,9 @@ interface OpenListFrame {
  * @remarks
  * Constructed with its target and config. Feed it lines with
  * {@link CommonMarkRenderer.writeLine}; it holds its own parse state and
- * commits finished blocks to the target as AST nodes as they complete. An
- * optional `sanitizer` post-processes every committed node. Open lists are
- * tracked on a stack so items — including nested ones — append to the
- * right container as they arrive.
+ * commits finished blocks to the target as AST nodes as they complete.
+ * Open lists are tracked on a stack so items — including nested ones —
+ * append to the right container as they arrive.
  *
  * The renderer never touches the DOM: node creation belongs to the target,
  * so the same renderer drives live pages, simulated DOMs, and fully
@@ -98,34 +97,26 @@ export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererCo
   protected _applyFragment(fragment: ParseFragment): void {
     switch (fragment.kind) {
       case "block": {
-        const node = this._sanitize<BlockNode>(this.renderBlock(fragment.block));
-        this._target.appendBlock(node);
+        this._target.appendBlock(this.renderBlock(fragment.block));
         break;
       }
       case "listStart": {
         const top = this._open[this._open.length - 1];
         const parent = top?.currentItem ?? null;
+        const list = { kind: "list", ordered: fragment.ordered } as const;
         const id =
           parent === null
-            ? this._target.appendBlock(
-                this._sanitize<BlockNode>({ kind: "list", ordered: fragment.ordered }),
-              )
-            : this._target.appendChild(
-                parent,
-                this._sanitize<ChildNode>({ kind: "list", ordered: fragment.ordered }),
-              );
+            ? this._target.appendBlock({ ...list })
+            : this._target.appendChild(parent, { ...list });
         this._open.push({ id, currentItem: null });
         break;
       }
       case "listItem": {
         const top = this._open[this._open.length - 1] as OpenListFrame;
-        const item = this._target.appendChild(
-          top.id,
-          this._sanitize<ChildNode>({
-            kind: "listItem",
-            inlines: parseInline(fragment.text, this.inlineGfm()),
-          }),
-        );
+        const item = this._target.appendChild(top.id, {
+          kind: "listItem",
+          inlines: parseInline(fragment.text, this.inlineGfm()),
+        });
         top.currentItem = item;
         break;
       }
@@ -137,17 +128,6 @@ export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererCo
         // emits them.
         break;
     }
-  }
-
-  /**
-   * Run the sanitizer over a node about to commit, when one is set.
-   *
-   * @param node - Node about to commit.
-   * @returns The node to commit: sanitized, or untouched without a sanitizer.
-   */
-  protected _sanitize<T extends BlockNode | ChildNode>(node: T): T {
-    const sanitizer = this._config.sanitizer;
-    return (sanitizer === undefined ? node : sanitizer(node)) as T;
   }
 
   /**
@@ -219,27 +199,12 @@ export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererCo
 }
 
 /**
- * Sanitizes one node committed to the target.
- *
- * @remarks
- * Applied to every node as it commits: leaf blocks whole, tables and lists
- * piece by piece (container first, then rows and items).
- *
- * @param node - Node being committed.
- * @returns The node to commit to the target.
- *
- * @public
- */
-export type BlockSanitizer = (node: BlockNode | ChildNode) => BlockNode | ChildNode;
-
-/**
  * Config for {@link CommonMarkRenderer}.
  *
+ * @remarks
+ * Reserved for future renderer options. Sanitization lives on the target:
+ * see `DOMTargetOptions`.
+ *
  * @public
  */
-export type CommonMarkRendererConfig = {
-  /**
-   * Optional sanitizer applied to every node committed to the target.
-   */
-  sanitizer?: BlockSanitizer;
-};
+export type CommonMarkRendererConfig = Record<string, never>;

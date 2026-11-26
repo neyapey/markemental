@@ -13,6 +13,20 @@ import { BlockNode, ChildNode } from "../models/nodes";
 export type BlockId = string;
 
 /**
+ * Sanitizes one node committed to a target.
+ *
+ * @remarks
+ * Applied to every node as it commits: leaf blocks whole, tables and lists
+ * piece by piece (container first, then rows and items).
+ *
+ * @param node - Node being committed.
+ * @returns The node to commit to the target.
+ *
+ * @public
+ */
+export type BlockSanitizer = (node: BlockNode | ChildNode) => BlockNode | ChildNode;
+
+/**
  * Destination for rendered output, addressed by block.
  *
  * @remarks

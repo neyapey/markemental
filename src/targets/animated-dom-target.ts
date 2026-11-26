@@ -1,5 +1,5 @@
 import { DOMDocumentLike, DOMNodeLike, RAF } from "../core/contracts/dom-like";
-import { BlockId, Target } from "../core/contracts/target";
+import { BlockId, BlockSanitizer, Target } from "../core/contracts/target";
 import { BlockNode, ChildNode } from "../core/models/nodes";
 import { childAttachPoint, materializeBlock, materializeChild } from "./materialize";
 
@@ -28,6 +28,7 @@ export class AnimatedDOMTarget implements Target {
   private _container: DOMNodeLike;
   private _doc: DOMDocumentLike;
   private _raf: RAF;
+  private _sanitizer: BlockSanitizer | undefined;
   private _entries = new Map<BlockId, TargetEntry>();
   private _liveIds = new Set<BlockId>();
   private _childParents = new Map<BlockId, BlockId>();
@@ -40,11 +41,18 @@ export class AnimatedDOMTarget implements Target {
    * @param targetNode - Container node receiving rendered output.
    * @param document - Document used to create nodes.
    * @param raf - Frame scheduler used to batch writes.
+   * @param sanitizer - Optional sanitizer applied to every committed node.
    */
-  constructor(targetNode: DOMNodeLike, document: DOMDocumentLike, raf: RAF) {
+  constructor(
+    targetNode: DOMNodeLike,
+    document: DOMDocumentLike,
+    raf: RAF,
+    sanitizer?: BlockSanitizer,
+  ) {
     this._container = targetNode;
     this._doc = document;
     this._raf = raf;
+    this._sanitizer = sanitizer;
   }
 
   /**
@@ -54,11 +62,12 @@ export class AnimatedDOMTarget implements Target {
    * @returns Id addressing the appended block.
    */
   appendBlock(block: BlockNode): BlockId {
+    const clean = this._sanitize(block);
     const id = this._mint();
     this._enqueue(() => {
-      const node = materializeBlock(this._doc, block);
+      const node = materializeBlock(this._doc, clean);
       this._container.appendChild(node);
-      this._entries.set(id, { node, parent: this._container, attach: childAttachPoint(node, block) });
+      this._entries.set(id, { node, parent: this._container, attach: childAttachPoint(node, clean) });
     });
     return id;
   }
@@ -71,12 +80,13 @@ export class AnimatedDOMTarget implements Target {
    */
   updateBlock(id: BlockId, block: BlockNode): void {
     this._checkLive(id);
+    const clean = this._sanitize(block);
     this._enqueue(() => {
       const entry = this._must(id);
-      const fresh = materializeBlock(this._doc, block);
+      const fresh = materializeBlock(this._doc, clean);
       entry.parent.replaceChild(fresh, entry.node);
       entry.node = fresh;
-      entry.attach = childAttachPoint(fresh, block);
+      entry.attach = childAttachPoint(fresh, clean);
     });
   }
 
@@ -89,15 +99,16 @@ export class AnimatedDOMTarget implements Target {
    */
   replaceBlock(id: BlockId, block: BlockNode): BlockId {
     this._checkLive(id);
+    const clean = this._sanitize(block);
     const next = this._mint();
     this._liveIds.delete(id);
     this._childParents.delete(id);
     this._enqueue(() => {
       const entry = this._must(id);
-      const fresh = materializeBlock(this._doc, block);
+      const fresh = materializeBlock(this._doc, clean);
       entry.parent.replaceChild(fresh, entry.node);
       this._entries.delete(id);
-      this._entries.set(next, { node: fresh, parent: entry.parent, attach: childAttachPoint(fresh, block) });
+      this._entries.set(next, { node: fresh, parent: entry.parent, attach: childAttachPoint(fresh, clean) });
     });
     return next;
   }
@@ -111,11 +122,12 @@ export class AnimatedDOMTarget implements Target {
    */
   appendChild(parentId: BlockId, child: ChildNode): BlockId {
     this._checkLive(parentId);
+    const clean = this._sanitize(child);
     const id = this._mint();
     this._childParents.set(id, parentId);
     this._enqueue(() => {
       const parent = this._must(parentId);
-      const node = materializeChild(this._doc, child);
+      const node = materializeChild(this._doc, clean);
       parent.attach.appendChild(node);
       this._entries.set(id, { node, parent: parent.attach, attach: node });
     });
@@ -135,13 +147,14 @@ export class AnimatedDOMTarget implements Target {
     if (this._childParents.get(childId) !== parentId) {
       throw new Error(`updateChild: ${childId} is not a child of ${parentId}`);
     }
+    const clean = this._sanitize(child);
     this._enqueue(() => {
       const parent = this._must(parentId);
       const entry = this._must(childId);
       if (entry.parent !== parent.attach) {
         throw new Error(`updateChild: ${childId} is not a child of ${parentId}`);
       }
-      const fresh = materializeChild(this._doc, child);
+      const fresh = materializeChild(this._doc, clean);
       entry.parent.replaceChild(fresh, entry.node);
       entry.node = fresh;
       entry.attach = fresh;
@@ -174,6 +187,10 @@ export class AnimatedDOMTarget implements Target {
         for (const resolve of resolvers) resolve();
       });
     }
+  }
+
+  private _sanitize<T extends BlockNode | ChildNode>(node: T): T {
+    return (this._sanitizer === undefined ? node : this._sanitizer(node)) as T;
   }
 
   private _checkLive(id: BlockId): void {

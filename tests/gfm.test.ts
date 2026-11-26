@@ -82,7 +82,7 @@ describe("gfm sanitizer", () => {
     const { document, target, html } = makeTestDom();
     const seen: string[] = [];
     await writeAll(
-      createGFMStream(target, document, {
+      createGFMStream(target, document, {}, {
         sanitizer: (node) => {
           seen.push(node.kind);
           return node;
@@ -100,7 +100,10 @@ describe("gfm sanitizer", () => {
       kind: "paragraph",
       inlines: [{ kind: "text", text: "[redacted]" }],
     };
-    await writeAll(createGFMStream(target, document, { sanitizer: () => redacted }), ["# a\n\nb\n"]);
+    await writeAll(
+      createGFMStream(target, document, {}, { sanitizer: () => redacted }),
+      ["# a\n\nb\n"],
+    );
     expect(html()).toBe("<p>[redacted]</p><p>[redacted]</p>");
   });
 
@@ -108,7 +111,7 @@ describe("gfm sanitizer", () => {
     const { document, target, html } = makeTestDom();
     const seen: string[] = [];
     await writeAll(
-      createGFMStream(target, document, {
+      createGFMStream(target, document, {}, {
         sanitizer: (node) => {
           if (node.kind === "table") {
             seen.push(`table:${node.head.map((cell) => inlineText(cell.inlines)).join(",")}`);

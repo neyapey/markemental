@@ -135,7 +135,7 @@ describe("user-provided renderer", () => {
   it("composes with a frame-batched target", async () => {
     const { document, target, html } = makeTestDom();
     const { raf, runFrames, pendingFrames } = makeTestRaf();
-    const domTarget = createDOMTarget(document, target, raf);
+    const domTarget = createDOMTarget(document, target, { raf });
     const stream = createMarkdownStream(new LineParagraphRenderer(domTarget, {}), domTarget);
     const writer = stream.getWriter();
     await writer.write("a\nb\n");

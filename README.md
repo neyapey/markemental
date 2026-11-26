@@ -39,7 +39,7 @@ const stream = createGFMStream(
   document.getElementById("out")!,
   document,
   {},
-  requestAnimationFrame,
+  { raf: requestAnimationFrame },
 );
 
 const writer = stream.getWriter();
@@ -93,7 +93,15 @@ const target = createDOMTarget(document, document.getElementById("out")!);
 const stream = createMarkdownStream(new MyRenderer(target, {}), target);
 ```
 
-A custom renderer owns its constructor and parse state, and implements `writeLine`, `flush`, `setTarget`, and `setConfig`. A custom target implements the same `Target` interface as the DOM targets: `appendBlock`, `updateBlock`, `replaceBlock`, `appendChild`, `updateChild`, and `flush`. See the TSDoc on `createMarkdownStream`, `MarkdownRenderer`, and `Target` for details.
+A custom renderer owns its constructor and parse state, and implements `writeLine`, `flush`, `setTarget`, and `setConfig`. A custom target implements the same `Target` interface as the DOM targets: `appendBlock`, `updateBlock`, `replaceBlock`, `appendChild`, `updateChild`, and `flush`. Pass a `sanitizer` in the target options to rewrite or drop nodes as they commit:
+
+```ts
+const target = createDOMTarget(document, document.getElementById("out")!, {
+  sanitizer: (node) => node,
+});
+```
+
+See the TSDoc on `createMarkdownStream`, `MarkdownRenderer`, and `Target` for details.
 
 ## MVP limitations
 

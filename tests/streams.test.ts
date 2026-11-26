@@ -107,18 +107,16 @@ describe("retargeting and config updates", () => {
     expect(second.html()).toBe("<p>b</p>");
   });
 
-  it("updates renderer config on the fly", async () => {
+  it("updates renderer config on the fly without disturbing the stream", async () => {
     const { document, target, html } = makeTestDom();
     const stream = createGFMStream(target, document, {});
     const writer = stream.getWriter();
     await writer.write("# a\n\nb\n");
     expect(html()).toBe("<h1>a</h1>");
-    stream.setConfig({
-      sanitizer: () => ({ kind: "paragraph", inlines: [{ kind: "text", text: "[redacted]" }] }),
-    });
+    stream.setConfig({});
     await writer.close();
     writer.releaseLock();
-    expect(html()).toBe("<h1>a</h1><p>[redacted]</p>");
+    expect(html()).toBe("<h1>a</h1><p>b</p>");
   });
 });
 
@@ -126,7 +124,7 @@ describe("frame-batched target", () => {
   it("batches DOM writes on animation frames", async () => {
     const { document, target, html } = makeTestDom();
     const { raf, runFrames, pendingFrames } = makeTestRaf();
-    const stream = createGFMStream(target, document, {}, raf);
+    const stream = createGFMStream(target, document, {}, { raf });
     const writer = stream.getWriter();
     await writer.write("# a\n\n# b\n\ntail\n");
     // Two complete blocks rendered but not yet attached.
@@ -178,7 +176,7 @@ describe("incremental tables", () => {
   it("streams table rows across animation frames", async () => {
     const { document, target, html } = makeTestDom();
     const { raf, runFrames } = makeTestRaf();
-    const stream = createGFMStream(target, document, {}, raf);
+    const stream = createGFMStream(target, document, {}, { raf });
     const writer = stream.getWriter();
     await writer.write("| a |\n|---|\n");
     expect(html()).toBe("");
