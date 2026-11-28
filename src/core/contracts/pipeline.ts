@@ -9,7 +9,8 @@ import { HTMLTarget } from "./html-target";
  * arrive. Closing the stream renders the trailing remainder. The pipeline
  * chunks writes into lines itself; writes after close reject with the
  * platform's native closed-stream error, and non-string chunks reject with
- * a `TypeError`.
+ * a `TypeError`. Aborting discards the buffered remainder without
+ * rendering it.
  *
  * @public
  */

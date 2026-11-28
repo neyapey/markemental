@@ -52,6 +52,18 @@ describe("stream lifecycle", () => {
     writer.releaseLock();
   });
 
+  it("discards the buffered remainder on abort", async () => {
+    const { document, target, html } = makeTestDom();
+    const stream = createGFMStream(target, document, {});
+    const writer = stream.getWriter();
+    await writer.write("# a\n\n# b\n\npartial");
+    expect(html()).toBe("<h1>a</h1>");
+    await writer.abort(new Error("stop"));
+    await expect(writer.closed).rejects.toThrow("stop");
+    writer.releaseLock();
+    expect(html()).toBe("<h1>a</h1>");
+  });
+
   it("rejects non-string chunks", async () => {
     const { document, target } = makeTestDom();
     const stream = createGFMStream(target, document, {});
