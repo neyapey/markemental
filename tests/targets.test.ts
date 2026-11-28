@@ -260,6 +260,25 @@ describe("animated DOMTarget", () => {
     await target.flush();
   });
 
+  it("retires text-cleared subtrees synchronously", async () => {
+    const { document, container } = makeTestDocument();
+    const { node, html } = container();
+    const { raf, runFrames } = makeTestRaf();
+    const target = createDOMTarget(document, node, { raf });
+    const div = target.createElement("div");
+    const span = target.createElement("span");
+    const deep = target.createTextNode("x");
+    target.appendChild(span, deep);
+    target.appendChild(div, span);
+    target.appendChild(null, div);
+    target.setTextContent(div, "y");
+    expect(() => target.setTextContent(span, "z")).toThrow(UnknownNodeError);
+    expect(() => target.remove(deep)).toThrow(UnknownNodeError);
+    runFrames();
+    expect(html()).toBe("<div>y</div>");
+    await target.flush();
+  });
+
   it("resolves flush after the frame lands", async () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();

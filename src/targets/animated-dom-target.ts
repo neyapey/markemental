@@ -144,8 +144,8 @@ export class AnimatedDOMTarget implements HTMLTarget {
    */
   setTextContent(node: NodeId, text: string): void {
     const entry = this._mustGraph(node);
-    const doomed = [...entry.children];
-    entry.children.clear();
+    const doomed: NodeId[] = [];
+    for (const child of [...entry.children]) doomed.push(...this._retireGraph(child));
     this._enqueue(() => {
       this._mustNode(node).textContent = text;
       for (const stale of doomed) this._nodes.delete(stale);
