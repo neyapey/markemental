@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  DetachedNodeError,
+  HierarchyError,
+  UnknownNodeError,
   createDOMTarget,
   createMarkdownStream,
   type HTMLTarget,
@@ -78,8 +81,17 @@ class CollectingTarget implements HTMLTarget {
 
   private _must(id: NodeId): CollectedNode {
     const node = this._nodes.get(id);
-    if (node === undefined) throw new Error(`Unknown node id: ${id}`);
+    if (node === undefined) throw new UnknownNodeError(id);
     return node;
+  }
+
+  private _assertAcyclic(child: NodeId, parent: NodeId | null): void {
+    if (parent === null) return;
+    let at: NodeId | null | undefined = parent;
+    while (at !== null && at !== undefined) {
+      if (at === child) throw new HierarchyError(child, parent);
+      at = this._parents.get(at);
+    }
   }
 
   private _retire(id: NodeId): void {
@@ -106,6 +118,7 @@ class CollectingTarget implements HTMLTarget {
   appendChild(parent: NodeId | null, child: NodeId): void {
     if (parent !== null) this._must(parent);
     this._must(child);
+    this._assertAcyclic(child, parent);
     this._detach(child);
     if (parent === null) this._roots.push(child);
     else (this._nodes.get(parent) as CollectedNode).children.push(child);
@@ -113,11 +126,12 @@ class CollectingTarget implements HTMLTarget {
   }
 
   replaceNode(oldId: NodeId, newId: NodeId): void {
-    if (oldId === newId) return;
     this._must(oldId);
     this._must(newId);
+    if (oldId === newId) return;
     const parent = this._parents.get(oldId);
-    if (parent === undefined) throw new Error(`Cannot replace detached node: ${oldId}`);
+    if (parent === undefined) throw new DetachedNodeError(oldId);
+    this._assertAcyclic(newId, parent);
     this._detach(newId);
     const siblings = parent === null ? this._roots : (this._nodes.get(parent) as CollectedNode).children;
     siblings[siblings.indexOf(oldId)] = newId;

@@ -12,6 +12,70 @@
 export type NodeId = string;
 
 /**
+ * A target call referenced an id the target never minted or already
+ * retired. Carries the offending id.
+ *
+ * @public
+ */
+export class UnknownNodeError extends Error {
+  /** The unknown id. */
+  readonly nodeId: string;
+
+  /**
+   * @param nodeId - The unknown id.
+   */
+  constructor(nodeId: string) {
+    super(`Unknown node id: ${nodeId}`);
+    this.name = "UnknownNodeError";
+    this.nodeId = nodeId;
+  }
+}
+
+/**
+ * A replace targeted a node that was never attached. Carries the
+ * detached id.
+ *
+ * @public
+ */
+export class DetachedNodeError extends Error {
+  /** The detached id. */
+  readonly nodeId: string;
+
+  /**
+   * @param nodeId - The detached id.
+   */
+  constructor(nodeId: string) {
+    super(`Cannot replace detached node: ${nodeId}`);
+    this.name = "DetachedNodeError";
+    this.nodeId = nodeId;
+  }
+}
+
+/**
+ * An attach would have built a cycle: the node is an ancestor of the
+ * parent. Carries both ids.
+ *
+ * @public
+ */
+export class HierarchyError extends Error {
+  /** The node being attached. */
+  readonly nodeId: string;
+  /** The parent it was attached to. */
+  readonly parentId: string;
+
+  /**
+   * @param nodeId - The node being attached.
+   * @param parentId - The parent it was attached to.
+   */
+  constructor(nodeId: string, parentId: string) {
+    super(`Cannot attach node ${nodeId} inside its own descendant ${parentId}`);
+    this.name = "HierarchyError";
+    this.nodeId = nodeId;
+    this.parentId = parentId;
+  }
+}
+
+/**
  * Write-only destination for rendered output.
  *
  * @remarks
@@ -52,6 +116,8 @@ export interface HTMLTarget {
    *
    * @param parent - Receiving node, or `null` for the top level.
    * @param child - Node to append.
+   * @throws {@link UnknownNodeError} for unknown ids.
+   * @throws {@link HierarchyError} when the child is an ancestor of the parent.
    */
   appendChild(parent: NodeId | null, child: NodeId): void;
   /**
@@ -60,12 +126,16 @@ export interface HTMLTarget {
    *
    * @param oldId - Attached node to replace.
    * @param newId - Replacement node.
+   * @throws {@link UnknownNodeError} for unknown ids.
+   * @throws {@link DetachedNodeError} when the old node was never attached.
+   * @throws {@link HierarchyError} when the new node is an ancestor of the position.
    */
   replaceNode(oldId: NodeId, newId: NodeId): void;
   /**
    * Detach a node and retire its id.
    *
    * @param id - Node to remove.
+   * @throws {@link UnknownNodeError} for unknown ids.
    */
   remove(id: NodeId): void;
   /**
@@ -74,6 +144,7 @@ export interface HTMLTarget {
    *
    * @param node - Node to update.
    * @param text - Replacement text.
+   * @throws {@link UnknownNodeError} for unknown ids.
    */
   setTextContent(node: NodeId, text: string): void;
   /**

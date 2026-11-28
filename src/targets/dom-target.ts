@@ -1,5 +1,11 @@
 import { DOMDocumentLike, DOMNodeLike } from "../core/contracts/dom-like";
-import { HTMLTarget, NodeId } from "../core/contracts/html-target";
+import {
+  DetachedNodeError,
+  HierarchyError,
+  HTMLTarget,
+  NodeId,
+  UnknownNodeError,
+} from "../core/contracts/html-target";
 
 /** A tracked node: the DOM node, its parent, and its tracked children. */
 interface TargetEntry {
@@ -66,6 +72,7 @@ export class DOMTarget implements HTMLTarget {
   appendChild(parent: NodeId | null, child: NodeId): void {
     const entry = this._must(child);
     const attachTo = parent === null ? this._container : this._must(parent).node;
+    this._assertAcyclic(child, parent);
     attachTo.appendChild(entry.node);
     this._reparent(child, parent);
   }
@@ -77,10 +84,11 @@ export class DOMTarget implements HTMLTarget {
    * @param newId - Replacement node.
    */
   replaceNode(oldId: NodeId, newId: NodeId): void {
-    if (oldId === newId) return;
     const old = this._must(oldId);
     const fresh = this._must(newId);
-    if (old.parent === undefined) throw new Error(`Cannot replace detached node: ${oldId}`);
+    if (oldId === newId) return;
+    if (old.parent === undefined) throw new DetachedNodeError(oldId);
+    this._assertAcyclic(newId, old.parent);
     const attachTo = old.parent === null ? this._container : this._must(old.parent).node;
     attachTo.replaceChild(fresh.node, old.node);
     this._reparent(newId, old.parent);
@@ -121,8 +129,17 @@ export class DOMTarget implements HTMLTarget {
 
   private _must(id: NodeId): TargetEntry {
     const entry = this._entries.get(id);
-    if (entry === undefined) throw new Error(`Unknown node id: ${id}`);
+    if (entry === undefined) throw new UnknownNodeError(id);
     return entry;
+  }
+
+  private _assertAcyclic(child: NodeId, parent: NodeId | null): void {
+    if (parent === null) return;
+    let at: NodeId | null | undefined = parent;
+    while (at !== null && at !== undefined) {
+      if (at === child) throw new HierarchyError(child, parent);
+      at = this._entries.get(at)?.parent;
+    }
   }
 
   private _store(node: DOMNodeLike, parent: NodeId | null | undefined): NodeId {

@@ -1,6 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { createDOMTarget } from "../src/index";
+import {
+  DetachedNodeError,
+  HierarchyError,
+  UnknownNodeError,
+  createDOMTarget,
+  type HTMLTarget,
+} from "../src/index";
 import { makeTestDocument, makeTestRaf } from "./helpers";
+
+/** Run a throwing closure and return the error. */
+function catchSync(fn: () => void): unknown {
+  try {
+    fn();
+  } catch (error) {
+    return error;
+  }
+  throw new Error("expected function to throw");
+}
 
 describe("DOMTarget nodes", () => {
   it("appends built subtrees to the root", async () => {
@@ -263,5 +279,54 @@ describe("animated DOMTarget", () => {
     const target = createDOMTarget(document, node, { raf });
     await target.flush();
     expect(html()).toBe("");
+  });
+});
+
+describe("target errors", () => {
+  async function expectErrorContract(
+    target: HTMLTarget,
+    settle: () => Promise<void>,
+  ): Promise<void> {
+    const unknown = catchSync(() => target.remove("nope"));
+    expect(unknown).toBeInstanceOf(UnknownNodeError);
+    expect((unknown as UnknownNodeError).nodeId).toBe("nope");
+
+    const detachedId = target.createElement("p");
+    const detached = catchSync(() =>
+      target.replaceNode(detachedId, target.createElement("p")),
+    );
+    expect(detached).toBeInstanceOf(DetachedNodeError);
+    expect((detached as DetachedNodeError).nodeId).toBe(detachedId);
+
+    const ul = target.createElement("ul");
+    const li = target.createElement("li");
+    target.appendChild(ul, li);
+    target.appendChild(null, ul);
+    const cycle = catchSync(() => target.appendChild(li, ul));
+    expect(cycle).toBeInstanceOf(HierarchyError);
+    expect((cycle as HierarchyError).nodeId).toBe(ul);
+    expect((cycle as HierarchyError).parentId).toBe(li);
+
+    const replacement = catchSync(() => target.replaceNode(li, ul));
+    expect(replacement).toBeInstanceOf(HierarchyError);
+
+    await settle();
+  }
+
+  it("throws specific errors on the sync target", async () => {
+    const { document, container } = makeTestDocument();
+    const { node } = container();
+    await expectErrorContract(createDOMTarget(document, node), async () => {});
+  });
+
+  it("throws specific errors on the animated target", async () => {
+    const { document, container } = makeTestDocument();
+    const { node } = container();
+    const { raf, runFrames } = makeTestRaf();
+    const target = createDOMTarget(document, node, { raf });
+    await expectErrorContract(target, async () => {
+      runFrames();
+      await target.flush();
+    });
   });
 });

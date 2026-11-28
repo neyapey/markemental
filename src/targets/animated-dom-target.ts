@@ -1,5 +1,11 @@
 import { DOMDocumentLike, DOMNodeLike, RAF } from "../core/contracts/dom-like";
-import { HTMLTarget, NodeId } from "../core/contracts/html-target";
+import {
+  DetachedNodeError,
+  HierarchyError,
+  HTMLTarget,
+  NodeId,
+  UnknownNodeError,
+} from "../core/contracts/html-target";
 
 /** Sync id graph: validated at call time so renderer bugs throw loudly. */
 interface GraphEntry {
@@ -83,6 +89,7 @@ export class AnimatedDOMTarget implements HTMLTarget {
   appendChild(parent: NodeId | null, child: NodeId): void {
     if (parent !== null) this._mustGraph(parent);
     this._mustGraph(child);
+    this._assertAcyclic(child, parent);
     this._reparentGraph(child, parent);
     this._enqueue(() => {
       const attachTo = parent === null ? this._container : this._mustNode(parent);
@@ -100,7 +107,8 @@ export class AnimatedDOMTarget implements HTMLTarget {
     const old = this._mustGraph(oldId);
     this._mustGraph(newId);
     if (oldId === newId) return;
-    if (old.parent === undefined) throw new Error(`Cannot replace detached node: ${oldId}`);
+    if (old.parent === undefined) throw new DetachedNodeError(oldId);
+    this._assertAcyclic(newId, old.parent);
     const parent = old.parent;
     this._reparentGraph(newId, parent);
     const doomed = this._retireGraph(oldId);
@@ -181,13 +189,22 @@ export class AnimatedDOMTarget implements HTMLTarget {
 
   private _mustGraph(id: NodeId): GraphEntry {
     const entry = this._graph.get(id);
-    if (entry === undefined) throw new Error(`Unknown node id: ${id}`);
+    if (entry === undefined) throw new UnknownNodeError(id);
     return entry;
+  }
+
+  private _assertAcyclic(child: NodeId, parent: NodeId | null): void {
+    if (parent === null) return;
+    let at: NodeId | null | undefined = parent;
+    while (at !== null && at !== undefined) {
+      if (at === child) throw new HierarchyError(child, parent);
+      at = this._graph.get(at)?.parent;
+    }
   }
 
   private _mustNode(id: NodeId): DOMNodeLike {
     const node = this._nodes.get(id);
-    if (node === undefined) throw new Error(`Unknown node id: ${id}`);
+    if (node === undefined) throw new UnknownNodeError(id);
     return node;
   }
 
