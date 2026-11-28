@@ -1,6 +1,6 @@
 import { MarkdownPipeline } from "../core/contracts/pipeline";
 import { MarkdownRenderer } from "../core/contracts/renderer";
-import { Target } from "../core/contracts/target";
+import { HTMLTarget } from "../core/contracts/html-target";
 
 /**
  * Create a streaming pipeline around any renderer and target.
@@ -11,7 +11,7 @@ import { Target } from "../core/contracts/target";
  * and commits finished output to the target. Closing the stream renders
  * the trailing remainder. Pass a built-in renderer (`GFMRenderer`,
  * `CommonMarkRenderer`) or your own `MarkdownRenderer` implementation,
- * and a DOM target from `createDOMTarget` or your own `Target`.
+ * and a DOM target from `createDOMTarget` or your own `HTMLTarget`.
  *
  * @param renderer - Line-consuming renderer holding its own parse state.
  * @param target - Destination the renderer commits to.
@@ -31,7 +31,7 @@ import { Target } from "../core/contracts/target";
  */
 export function createMarkdownStream<Config>(
   renderer: MarkdownRenderer<Config>,
-  target: Target,
+  target: HTMLTarget,
 ): MarkdownPipeline<Config> {
   renderer.setTarget(target);
   let buffer = "";
@@ -58,7 +58,7 @@ export function createMarkdownStream<Config>(
     },
   });
   const pipeline = stream as MarkdownPipeline<Config>;
-  pipeline.setTarget = (next: Target): void => {
+  pipeline.setTarget = (next: HTMLTarget): void => {
     renderer.setTarget(next);
   };
   pipeline.setConfig = (next: Config): void => {

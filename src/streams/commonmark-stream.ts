@@ -10,13 +10,12 @@ import { createMarkdownStream } from "./markdown-stream";
  * @remarks
  * The environment is implicit: pass a real browser document for live pages
  * or a simulated one such as linkedom for server-side rendering. Pass
- * target options to batch DOM writes on animation frames or sanitize
- * committed nodes.
+ * target options to batch DOM writes on animation frames.
  *
  * @param target - Container node receiving rendered output.
  * @param dom - Document used to create nodes.
  * @param config - CommonMark rendering config.
- * @param targetOptions - Frame scheduler and sanitizer for the DOM target.
+ * @param targetOptions - Frame scheduler for the DOM target.
  * @returns The configured pipeline.
  *
  * @example

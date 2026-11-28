@@ -1,18 +1,15 @@
 import { DOMDocumentLike, DOMNodeLike, RAF } from "../core/contracts/dom-like";
-import { BlockId, BlockSanitizer, Target } from "../core/contracts/target";
-import { BlockNode, ChildNode } from "../core/models/nodes";
-import { childAttachPoint, materializeBlock, materializeChild } from "./materialize";
+import { HTMLTarget, NodeId } from "../core/contracts/html-target";
 
-/** A committed node plus the parent it was attached to. */
-interface TargetEntry {
-  node: DOMNodeLike;
-  parent: DOMNodeLike;
-  /** Where this entry's own children attach (the tbody for tables). */
-  attach: DOMNodeLike;
+/** Sync id graph: validated at call time so renderer bugs throw loudly. */
+interface GraphEntry {
+  /** Parent id, `null` for the container, `undefined` while detached. */
+  parent: NodeId | null | undefined;
+  children: Set<NodeId>;
 }
 
 /**
- * Target that batches AST updates on animation frames.
+ * Target that batches node updates on animation frames.
  *
  * @remarks
  * Wraps an externally provided container node from a real DOM. Uses the
@@ -24,14 +21,12 @@ interface TargetEntry {
  *
  * @internal
  */
-export class AnimatedDOMTarget implements Target {
+export class AnimatedDOMTarget implements HTMLTarget {
   private _container: DOMNodeLike;
   private _doc: DOMDocumentLike;
   private _raf: RAF;
-  private _sanitizer: BlockSanitizer | undefined;
-  private _entries = new Map<BlockId, TargetEntry>();
-  private _liveIds = new Set<BlockId>();
-  private _childParents = new Map<BlockId, BlockId>();
+  private _graph = new Map<NodeId, GraphEntry>();
+  private _nodes = new Map<NodeId, DOMNodeLike>();
   private _nextId = 0;
   private _queue: Array<() => void> = [];
   private _scheduled = false;
@@ -41,123 +36,111 @@ export class AnimatedDOMTarget implements Target {
    * @param targetNode - Container node receiving rendered output.
    * @param document - Document used to create nodes.
    * @param raf - Frame scheduler used to batch writes.
-   * @param sanitizer - Optional sanitizer applied to every committed node.
    */
-  constructor(
-    targetNode: DOMNodeLike,
-    document: DOMDocumentLike,
-    raf: RAF,
-    sanitizer?: BlockSanitizer,
-  ) {
+  constructor(targetNode: DOMNodeLike, document: DOMDocumentLike, raf: RAF) {
     this._container = targetNode;
     this._doc = document;
     this._raf = raf;
-    this._sanitizer = sanitizer;
   }
 
   /**
-   * Queue a new top-level block for the next frame.
+   * Queue an element creation for the next frame.
    *
-   * @param block - Block to append.
-   * @returns Id addressing the appended block.
+   * @param tag - Lowercase tag name.
+   * @param attrs - Attributes to set.
+   * @returns Id addressing the new node.
    */
-  appendBlock(block: BlockNode): BlockId {
-    const clean = this._sanitize(block);
+  createElement(tag: string, attrs: Record<string, string> = {}): NodeId {
     const id = this._mint();
     this._enqueue(() => {
-      const node = materializeBlock(this._doc, clean);
-      this._container.appendChild(node);
-      this._entries.set(id, { node, parent: this._container, attach: childAttachPoint(node, clean) });
+      const node = this._doc.createElement(tag);
+      for (const [name, value] of Object.entries(attrs)) node.setAttribute?.(name, value);
+      this._nodes.set(id, node);
     });
     return id;
   }
 
   /**
-   * Queue a block update for the next frame. The id stays valid.
+   * Queue a text node creation for the next frame.
    *
-   * @param id - Block to update.
-   * @param block - Replacement content.
+   * @param text - Text content.
+   * @returns Id addressing the new node.
    */
-  updateBlock(id: BlockId, block: BlockNode): void {
-    this._checkLive(id);
-    const clean = this._sanitize(block);
-    this._enqueue(() => {
-      const entry = this._must(id);
-      const fresh = materializeBlock(this._doc, clean);
-      entry.parent.replaceChild(fresh, entry.node);
-      entry.node = fresh;
-      entry.attach = childAttachPoint(fresh, clean);
-    });
-  }
-
-  /**
-   * Queue a block replacement for the next frame, retiring the old id.
-   *
-   * @param id - Block to replace.
-   * @param block - Replacement block.
-   * @returns Id addressing the replacement.
-   */
-  replaceBlock(id: BlockId, block: BlockNode): BlockId {
-    this._checkLive(id);
-    const clean = this._sanitize(block);
-    const next = this._mint();
-    this._liveIds.delete(id);
-    this._childParents.delete(id);
-    this._enqueue(() => {
-      const entry = this._must(id);
-      const fresh = materializeBlock(this._doc, clean);
-      entry.parent.replaceChild(fresh, entry.node);
-      this._entries.delete(id);
-      this._entries.set(next, { node: fresh, parent: entry.parent, attach: childAttachPoint(fresh, clean) });
-    });
-    return next;
-  }
-
-  /**
-   * Queue a child item inside a container block for the next frame.
-   *
-   * @param parentId - Container receiving the child.
-   * @param child - Child to append.
-   * @returns Id addressing the appended child.
-   */
-  appendChild(parentId: BlockId, child: ChildNode): BlockId {
-    this._checkLive(parentId);
-    const clean = this._sanitize(child);
+  createTextNode(text: string): NodeId {
     const id = this._mint();
-    this._childParents.set(id, parentId);
     this._enqueue(() => {
-      const parent = this._must(parentId);
-      const node = materializeChild(this._doc, clean);
-      parent.attach.appendChild(node);
-      this._entries.set(id, { node, parent: parent.attach, attach: node });
+      this._nodes.set(id, this._doc.createTextNode(text));
     });
     return id;
   }
 
   /**
-   * Queue a child update for the next frame. Both ids stay valid.
+   * Queue an append for the next frame.
    *
-   * @param parentId - Container holding the child.
-   * @param childId - Child to update.
-   * @param child - Replacement content.
+   * @param parent - Receiving node, or `null` for the top level.
+   * @param child - Node to append.
    */
-  updateChild(parentId: BlockId, childId: BlockId, child: ChildNode): void {
-    this._checkLive(parentId);
-    this._checkLive(childId);
-    if (this._childParents.get(childId) !== parentId) {
-      throw new Error(`updateChild: ${childId} is not a child of ${parentId}`);
-    }
-    const clean = this._sanitize(child);
+  appendChild(parent: NodeId | null, child: NodeId): void {
+    if (parent !== null) this._mustGraph(parent);
+    this._mustGraph(child);
+    this._reparentGraph(child, parent);
     this._enqueue(() => {
-      const parent = this._must(parentId);
-      const entry = this._must(childId);
-      if (entry.parent !== parent.attach) {
-        throw new Error(`updateChild: ${childId} is not a child of ${parentId}`);
+      const attachTo = parent === null ? this._container : this._mustNode(parent);
+      attachTo.appendChild(this._mustNode(child));
+    });
+  }
+
+  /**
+   * Queue a replacement for the next frame, retiring the old id.
+   *
+   * @param oldId - Attached node to replace.
+   * @param newId - Replacement node.
+   */
+  replaceNode(oldId: NodeId, newId: NodeId): void {
+    const old = this._mustGraph(oldId);
+    this._mustGraph(newId);
+    if (oldId === newId) return;
+    if (old.parent === undefined) throw new Error(`Cannot replace detached node: ${oldId}`);
+    const parent = old.parent;
+    this._reparentGraph(newId, parent);
+    const doomed = this._retireGraph(oldId);
+    this._enqueue(() => {
+      const attachTo = parent === null ? this._container : this._mustNode(parent);
+      attachTo.replaceChild(this._mustNode(newId), this._mustNode(oldId));
+      for (const id of doomed) this._nodes.delete(id);
+    });
+  }
+
+  /**
+   * Queue a removal for the next frame, retiring the id.
+   *
+   * @param id - Node to remove.
+   */
+  remove(id: NodeId): void {
+    const parent = this._mustGraph(id).parent;
+    const doomed = this._retireGraph(id);
+    this._enqueue(() => {
+      if (parent !== undefined) {
+        const attachTo = parent === null ? this._container : this._mustNode(parent);
+        attachTo.removeChild(this._mustNode(id));
       }
-      const fresh = materializeChild(this._doc, clean);
-      entry.parent.replaceChild(fresh, entry.node);
-      entry.node = fresh;
-      entry.attach = fresh;
+      for (const stale of doomed) this._nodes.delete(stale);
+    });
+  }
+
+  /**
+   * Queue a text replacement for the next frame.
+   *
+   * @param node - Node to update.
+   * @param text - Replacement text.
+   */
+  setTextContent(node: NodeId, text: string): void {
+    const entry = this._mustGraph(node);
+    const doomed = [...entry.children];
+    entry.children.clear();
+    this._enqueue(() => {
+      this._mustNode(node).textContent = text;
+      for (const stale of doomed) this._nodes.delete(stale);
     });
   }
 
@@ -189,24 +172,48 @@ export class AnimatedDOMTarget implements Target {
     }
   }
 
-  private _sanitize<T extends BlockNode | ChildNode>(node: T): T {
-    return (this._sanitizer === undefined ? node : this._sanitizer(node)) as T;
+  private _mint(): NodeId {
+    this._nextId += 1;
+    const id = `n${this._nextId}`;
+    this._graph.set(id, { parent: undefined, children: new Set() });
+    return id;
   }
 
-  private _checkLive(id: BlockId): void {
-    if (!this._liveIds.has(id)) throw new Error(`Unknown block id: ${id}`);
-  }
-
-  private _must(id: BlockId): TargetEntry {
-    const entry = this._entries.get(id);
-    if (entry === undefined) throw new Error(`Unknown block id: ${id}`);
+  private _mustGraph(id: NodeId): GraphEntry {
+    const entry = this._graph.get(id);
+    if (entry === undefined) throw new Error(`Unknown node id: ${id}`);
     return entry;
   }
 
-  private _mint(): BlockId {
-    this._nextId += 1;
-    const id = `n${this._nextId}`;
-    this._liveIds.add(id);
-    return id;
+  private _mustNode(id: NodeId): DOMNodeLike {
+    const node = this._nodes.get(id);
+    if (node === undefined) throw new Error(`Unknown node id: ${id}`);
+    return node;
+  }
+
+  private _reparentGraph(child: NodeId, parent: NodeId | null): void {
+    const entry = this._graph.get(child) as GraphEntry;
+    if (entry.parent !== undefined && entry.parent !== null) {
+      this._graph.get(entry.parent)?.children.delete(child);
+    }
+    entry.parent = parent;
+    if (parent !== null) this._graph.get(parent)?.children.add(child);
+  }
+
+  private _retireGraph(id: NodeId): NodeId[] {
+    const entry = this._graph.get(id);
+    if (entry !== undefined && entry.parent !== undefined && entry.parent !== null) {
+      this._graph.get(entry.parent)?.children.delete(id);
+    }
+    const doomed: NodeId[] = [];
+    const visit = (at: NodeId): void => {
+      const next = this._graph.get(at);
+      if (next === undefined) return;
+      doomed.push(at);
+      for (const child of [...next.children]) visit(child);
+      this._graph.delete(at);
+    };
+    visit(id);
+    return doomed;
   }
 }

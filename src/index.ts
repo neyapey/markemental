@@ -7,15 +7,7 @@
 export type { MarkdownPipeline } from "./core/contracts/pipeline";
 export { createMarkdownStream } from "./streams/markdown-stream";
 export type { MarkdownRenderer } from "./core/contracts/renderer";
-export type { BlockId, BlockSanitizer, Target } from "./core/contracts/target";
-export type {
-  BlockNode,
-  ChildNode,
-  ColumnAlignment,
-  HeadingLevel,
-  InlineNode,
-  TableCell,
-} from "./core/models/nodes";
+export type { HTMLTarget, NodeId } from "./core/contracts/html-target";
 export type { DOMDocumentLike, DOMNodeLike, RAF } from "./core/contracts/dom-like";
 export { createGFMStream } from "./streams/gfm-stream";
 export { createCommonMarkStream } from "./streams/commonmark-stream";

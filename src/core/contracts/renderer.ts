@@ -1,4 +1,4 @@
-import { Target } from "./target";
+import { HTMLTarget } from "./html-target";
 
 /**
  * Incremental markdown renderer: consumes lines, updates a target.
@@ -11,6 +11,11 @@ import { Target } from "./target";
  * Implement this interface to plug in your own renderer, hand-written or a
  * third-party adapter. The constructor is yours; the pipeline wires the
  * target through {@link MarkdownRenderer.setTarget}.
+ *
+ * Sanitization is the renderer's job: the target creates exactly the tags
+ * and attributes it is told to, so a renderer that passes untrusted input
+ * through (raw HTML, link targets) must filter it before calling the
+ * target.
  *
  * @public
  */
@@ -34,7 +39,7 @@ export interface MarkdownRenderer<Config> {
    *
    * @param target - Target receiving future output.
    */
-  setTarget(target: Target): void;
+  setTarget(target: HTMLTarget): void;
   /**
    * Replace the renderer config. Applies to subsequent commits; output
    * already committed is left alone.

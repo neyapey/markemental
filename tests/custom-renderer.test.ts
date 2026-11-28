@@ -2,11 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   createDOMTarget,
   createMarkdownStream,
-  type BlockId,
-  type BlockNode,
-  type ChildNode,
+  type HTMLTarget,
   type MarkdownRenderer,
-  type Target,
+  type NodeId,
 } from "../src/index";
 import { makeTestDocument, makeTestDom, makeTestRaf } from "./helpers";
 
@@ -17,27 +15,27 @@ interface LinePrefixConfig {
 
 /** Minimal user-provided renderer: one paragraph per non-blank line. */
 class LineParagraphRenderer implements MarkdownRenderer<LinePrefixConfig> {
-  private _target: Target;
+  private _target: HTMLTarget;
   private _config: LinePrefixConfig;
 
-  constructor(target: Target, config: LinePrefixConfig = {}) {
+  constructor(target: HTMLTarget, config: LinePrefixConfig = {}) {
     this._target = target;
     this._config = config;
   }
 
   writeLine(line: string): void {
     if (line.trim() === "") return;
-    this._target.appendBlock({
-      kind: "paragraph",
-      inlines: [{ kind: "text", text: `${this._config.prefix ?? ""}${line}` }],
-    });
+    const paragraph = this._target.createElement("p", { class: "line" });
+    const text = this._target.createTextNode(`${this._config.prefix ?? ""}${line}`);
+    this._target.appendChild(paragraph, text);
+    this._target.appendChild(null, paragraph);
   }
 
   async flush(): Promise<void> {
     await this._target.flush();
   }
 
-  setTarget(target: Target): void {
+  setTarget(target: HTMLTarget): void {
     this._target = target;
   }
 
@@ -46,76 +44,122 @@ class LineParagraphRenderer implements MarkdownRenderer<LinePrefixConfig> {
   }
 }
 
+/** A node in the collecting target below. */
+interface CollectedNode {
+  tag: string | null;
+  text: string;
+  attrs: Array<[string, string]>;
+  children: NodeId[];
+}
+
 /** Fully custom target: collects nodes instead of attaching them to a DOM. */
-class CollectingTarget implements Target {
-  readonly blocks: Array<{ id: BlockId; block: BlockNode }> = [];
-  private _nodes = new Map<BlockId, BlockNode | ChildNode>();
-  private _parents = new Map<BlockId, BlockId>();
+class CollectingTarget implements HTMLTarget {
+  private _nodes = new Map<NodeId, CollectedNode>();
+  private _parents = new Map<NodeId, NodeId | null>();
+  private _roots: NodeId[] = [];
   private _next = 0;
 
-  childrenOf(parentId: BlockId): ChildNode[] {
-    const found: ChildNode[] = [];
-    for (const [childId, parent] of this._parents) {
-      if (parent === parentId) found.push(this._nodes.get(childId) as ChildNode);
-    }
-    return found;
+  /** Serialize collected root nodes to HTML (elements and text only). */
+  toHTML(): string {
+    return this._roots.map((id) => this._render(id)).join("");
   }
 
-  private _mint(): BlockId {
+  private _render(id: NodeId): string {
+    const node = this._nodes.get(id) as CollectedNode;
+    if (node.tag === null) return escapeHTML(node.text);
+    const attrs = node.attrs.map(([name, value]) => ` ${name}="${escapeHTML(value)}"`).join("");
+    return `<${node.tag}${attrs}>${node.children.map((child) => this._render(child)).join("")}</${node.tag}>`;
+  }
+
+  private _mint(): NodeId {
     this._next += 1;
     return `test-${this._next}`;
   }
 
-  private _must(id: BlockId): BlockNode | ChildNode {
+  private _must(id: NodeId): CollectedNode {
     const node = this._nodes.get(id);
-    if (node === undefined) throw new Error(`Unknown block id: ${id}`);
+    if (node === undefined) throw new Error(`Unknown node id: ${id}`);
     return node;
   }
 
-  appendBlock(block: BlockNode): BlockId {
-    const id = this._mint();
-    this.blocks.push({ id, block });
-    this._nodes.set(id, block);
-    return id;
-  }
-
-  updateBlock(id: BlockId, block: BlockNode): void {
-    this._must(id);
-    this._nodes.set(id, block);
-    const at = this.blocks.findIndex((entry) => entry.id === id);
-    if (at !== -1) this.blocks[at] = { id, block };
-  }
-
-  replaceBlock(id: BlockId, block: BlockNode): BlockId {
-    this._must(id);
+  private _retire(id: NodeId): void {
+    const node = this._nodes.get(id);
+    if (node === undefined) return;
+    for (const child of node.children) this._retire(child);
     this._nodes.delete(id);
-    const next = this._mint();
-    this._nodes.set(next, block);
-    const at = this.blocks.findIndex((entry) => entry.id === id);
-    if (at !== -1) this.blocks[at] = { id: next, block };
-    return next;
+    this._parents.delete(id);
+    this._roots = this._roots.filter((root) => root !== id);
   }
 
-  appendChild(parentId: BlockId, child: ChildNode): BlockId {
-    this._must(parentId);
+  createElement(tag: string, attrs: Record<string, string> = {}): NodeId {
     const id = this._mint();
-    this._nodes.set(id, child);
-    this._parents.set(id, parentId);
+    this._nodes.set(id, { tag, text: "", attrs: Object.entries(attrs), children: [] });
     return id;
   }
 
-  updateChild(parentId: BlockId, childId: BlockId, child: ChildNode): void {
-    this._must(parentId);
-    this._must(childId);
-    if (this._parents.get(childId) !== parentId) {
-      throw new Error(`updateChild: ${childId} is not a child of ${parentId}`);
+  createTextNode(text: string): NodeId {
+    const id = this._mint();
+    this._nodes.set(id, { tag: null, text, attrs: [], children: [] });
+    return id;
+  }
+
+  appendChild(parent: NodeId | null, child: NodeId): void {
+    if (parent !== null) this._must(parent);
+    this._must(child);
+    this._detach(child);
+    if (parent === null) this._roots.push(child);
+    else (this._nodes.get(parent) as CollectedNode).children.push(child);
+    this._parents.set(child, parent);
+  }
+
+  replaceNode(oldId: NodeId, newId: NodeId): void {
+    if (oldId === newId) return;
+    this._must(oldId);
+    this._must(newId);
+    const parent = this._parents.get(oldId);
+    if (parent === undefined) throw new Error(`Cannot replace detached node: ${oldId}`);
+    this._detach(newId);
+    const siblings = parent === null ? this._roots : (this._nodes.get(parent) as CollectedNode).children;
+    siblings[siblings.indexOf(oldId)] = newId;
+    this._parents.set(newId, parent);
+    this._retire(oldId);
+  }
+
+  remove(id: NodeId): void {
+    this._must(id);
+    this._detach(id);
+    this._retire(id);
+  }
+
+  setTextContent(node: NodeId, text: string): void {
+    const target = this._must(node);
+    for (const child of target.children) this._retire(child);
+    target.children = [];
+    if (target.tag === null) target.text = text;
+    else {
+      const id = this._mint();
+      this._nodes.set(id, { tag: null, text, attrs: [], children: [] });
+      target.children.push(id);
+      this._parents.set(id, node);
     }
-    this._nodes.set(childId, child);
   }
 
   flush(): Promise<void> {
     return Promise.resolve();
   }
+
+  private _detach(id: NodeId): void {
+    const parent = this._parents.get(id);
+    if (parent === undefined) return;
+    const siblings = parent === null ? this._roots : (this._nodes.get(parent) as CollectedNode).children;
+    const at = siblings.indexOf(id);
+    if (at !== -1) siblings.splice(at, 1);
+    this._parents.delete(id);
+  }
+}
+
+function escapeHTML(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 describe("user-provided renderer", () => {
@@ -125,11 +169,13 @@ describe("user-provided renderer", () => {
     const stream = createMarkdownStream(new LineParagraphRenderer(domTarget, {}), domTarget);
     const writer = stream.getWriter();
     await writer.write("hello\nwor");
-    expect(html()).toBe("<p>hello</p>");
+    expect(html()).toBe('<p class="line">hello</p>');
     await writer.write("ld\n\nbye\n");
     await writer.close();
     writer.releaseLock();
-    expect(html()).toBe("<p>hello</p><p>world</p><p>bye</p>");
+    expect(html()).toBe(
+      '<p class="line">hello</p><p class="line">world</p><p class="line">bye</p>',
+    );
   });
 
   it("composes with a frame-batched target", async () => {
@@ -142,7 +188,7 @@ describe("user-provided renderer", () => {
     expect(html()).toBe("");
     expect(pendingFrames()).toBe(1);
     runFrames();
-    expect(html()).toBe("<p>a</p><p>b</p>");
+    expect(html()).toBe('<p class="line">a</p><p class="line">b</p>');
     const closed = writer.close();
     runFrames();
     await closed;
@@ -156,14 +202,7 @@ describe("user-provided renderer", () => {
     await writer.write("x\ny\n");
     await writer.close();
     writer.releaseLock();
-    expect(
-      collecting.blocks.map((entry) =>
-        entry.block.kind === "paragraph" ? entry.block.inlines : entry.block.kind,
-      ),
-    ).toEqual([
-      [{ kind: "text", text: "x" }],
-      [{ kind: "text", text: "y" }],
-    ]);
+    expect(collecting.toHTML()).toBe('<p class="line">x</p><p class="line">y</p>');
   });
 
   it("retargets the stream and updates renderer config on the fly", async () => {
@@ -174,13 +213,13 @@ describe("user-provided renderer", () => {
     const stream = createMarkdownStream(new LineParagraphRenderer(targetA, {}), targetA);
     const writer = stream.getWriter();
     await writer.write("a\n");
-    expect(first.html()).toBe("<p>a</p>");
+    expect(first.html()).toBe('<p class="line">a</p>');
     stream.setConfig({ prefix: "|" });
     stream.setTarget(createDOMTarget(document, second.node));
     await writer.write("b\n");
     await writer.close();
     writer.releaseLock();
-    expect(first.html()).toBe("<p>a</p>");
-    expect(second.html()).toBe("<p>|b</p>");
+    expect(first.html()).toBe('<p class="line">a</p>');
+    expect(second.html()).toBe('<p class="line">|b</p>');
   });
 });

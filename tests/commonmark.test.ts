@@ -103,20 +103,4 @@ describe("input tolerance", () => {
   });
 });
 
-describe("commonmark sanitizer", () => {
-  it("passes every committed node through the sanitizer", async () => {
-    const { document, target, html } = makeTestDom();
-    const seen: string[] = [];
-    await writeAll(
-      createCommonMarkStream(target, document, {}, {
-        sanitizer: (node) => {
-          seen.push(node.kind);
-          return node;
-        },
-      }),
-      ["# a\n\nb\n"],
-    );
-    expect(seen).toEqual(["heading", "paragraph"]);
-    expect(html()).toBe("<h1>a</h1><p>b</p>");
-  });
-});
+

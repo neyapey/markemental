@@ -1,4 +1,4 @@
-import { InlineNode } from "../../core/models/nodes";
+import { HTMLTarget, NodeId } from "../../core/contracts/html-target";
 
 const ESCAPABLE_RE = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/;
 const AUTOLINK_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:[^<>\s]*$/;
@@ -28,20 +28,20 @@ function tryParseLink(text: string, start: number): LinkMatch | null {
 
 interface EmphasisToken {
   marker: string;
-  kind: "strong" | "em" | "strikethrough";
+  tag: string;
   underscore: boolean;
 }
 
 /** Match an emphasis opener at position `i`, if any. */
 function matchEmphasis(text: string, i: number, gfm: boolean): EmphasisToken | null {
-  if (gfm && text.startsWith("~~", i)) return { marker: "~~", kind: "strikethrough", underscore: false };
-  if (text.startsWith("**", i)) return { marker: "**", kind: "strong", underscore: false };
-  if (text.startsWith("__", i)) return { marker: "__", kind: "strong", underscore: true };
-  if (text[i] === "*") return { marker: "*", kind: "em", underscore: false };
+  if (gfm && text.startsWith("~~", i)) return { marker: "~~", tag: "del", underscore: false };
+  if (text.startsWith("**", i)) return { marker: "**", tag: "strong", underscore: false };
+  if (text.startsWith("__", i)) return { marker: "__", tag: "strong", underscore: true };
+  if (text[i] === "*") return { marker: "*", tag: "em", underscore: false };
   if (text[i] === "_") {
     // Single underscores inside words are literal (snake_case stays intact).
     if (i > 0 && ALNUM_RE.test(text[i - 1] as string)) return null;
-    return { marker: "_", kind: "em", underscore: true };
+    return { marker: "_", tag: "em", underscore: true };
   }
   return null;
 }
@@ -57,23 +57,26 @@ function findEmphasisClose(text: string, from: number, token: EmphasisToken): nu
   return at;
 }
 
+/** Append a text node to the parent unless the run is empty. */
+function appendText(target: HTMLTarget, parentId: NodeId, text: string): void {
+  if (text !== "") target.appendChild(parentId, target.createTextNode(text));
+}
+
 /**
  * Parse one line of inline markdown (code spans, emphasis, links, images,
- * autolinks, and GFM strikethrough when `gfm` is set) into AST nodes.
+ * autolinks, and GFM strikethrough when `gfm` is set) into the target.
  *
+ * @param target - Target receiving the parsed nodes.
+ * @param parentId - Node the inlines append to.
  * @param text - Source text for one line.
  * @param gfm - Enable GFM-only inlines (strikethrough).
- * @returns Inline nodes in document order.
  */
-export function parseInline(text: string, gfm: boolean): InlineNode[] {
-  const nodes: InlineNode[] = [];
+export function appendInline(target: HTMLTarget, parentId: NodeId, text: string, gfm: boolean): void {
   let i = 0;
   let literal = "";
   const flushLiteral = (): void => {
-    if (literal !== "") {
-      nodes.push({ kind: "text", text: literal });
-      literal = "";
-    }
+    appendText(target, parentId, literal);
+    literal = "";
   };
   while (i < text.length) {
     const ch = text[i] as string;
@@ -87,7 +90,9 @@ export function parseInline(text: string, gfm: boolean): InlineNode[] {
       const close = text.indexOf(run[0], i + run[0].length);
       if (close !== -1) {
         flushLiteral();
-        nodes.push({ kind: "code", text: text.slice(i + run[0].length, close) });
+        const code = target.createElement("code");
+        appendText(target, code, text.slice(i + run[0].length, close));
+        target.appendChild(parentId, code);
         i = close + run[0].length;
         continue;
       }
@@ -99,7 +104,8 @@ export function parseInline(text: string, gfm: boolean): InlineNode[] {
       const link = tryParseLink(text, i + 1);
       if (link && link.href !== "") {
         flushLiteral();
-        nodes.push({ kind: "image", src: link.href, alt: link.label });
+        const img = target.createElement("img", { src: link.href, alt: link.label });
+        target.appendChild(parentId, img);
         i = link.end;
         continue;
       }
@@ -108,7 +114,9 @@ export function parseInline(text: string, gfm: boolean): InlineNode[] {
       const link = tryParseLink(text, i);
       if (link) {
         flushLiteral();
-        nodes.push({ kind: "link", href: link.href, children: parseInline(link.label, gfm) });
+        const anchor = target.createElement("a", { href: link.href });
+        appendInline(target, anchor, link.label, gfm);
+        target.appendChild(parentId, anchor);
         i = link.end;
         continue;
       }
@@ -123,7 +131,9 @@ export function parseInline(text: string, gfm: boolean): InlineNode[] {
       if (end !== -1 && AUTOLINK_RE.test(text.slice(i + 1, end))) {
         flushLiteral();
         const href = text.slice(i + 1, end);
-        nodes.push({ kind: "link", href, children: [{ kind: "text", text: href }] });
+        const anchor = target.createElement("a", { href });
+        appendText(target, anchor, href);
+        target.appendChild(parentId, anchor);
         i = end + 1;
         continue;
       }
@@ -136,7 +146,9 @@ export function parseInline(text: string, gfm: boolean): InlineNode[] {
       const close = findEmphasisClose(text, i + token.marker.length, token);
       if (close !== -1 && close > i + token.marker.length) {
         flushLiteral();
-        nodes.push({ kind: token.kind, children: parseInline(text.slice(i + token.marker.length, close), gfm) });
+        const el = target.createElement(token.tag);
+        appendInline(target, el, text.slice(i + token.marker.length, close), gfm);
+        target.appendChild(parentId, el);
         i = close + token.marker.length;
         continue;
       }
@@ -148,7 +160,6 @@ export function parseInline(text: string, gfm: boolean): InlineNode[] {
     i++;
   }
   flushLiteral();
-  return nodes;
 }
 
 /**

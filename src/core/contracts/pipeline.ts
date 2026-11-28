@@ -1,4 +1,4 @@
-import { Target } from "./target";
+import { HTMLTarget } from "./html-target";
 
 /**
  * Incremental markdown rendering pipeline.
@@ -19,7 +19,7 @@ export interface MarkdownPipeline<Config = unknown> extends WritableStream<strin
    *
    * @param target - Target receiving future output.
    */
-  setTarget(target: Target): void;
+  setTarget(target: HTMLTarget): void;
   /**
    * Update the renderer config on the fly. Applies to subsequent commits.
    *

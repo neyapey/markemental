@@ -1,16 +1,15 @@
+import { HTMLTarget, NodeId } from "../core/contracts/html-target";
 import { MarkdownRenderer } from "../core/contracts/renderer";
-import { BlockId, Target } from "../core/contracts/target";
 import { Block } from "../core/models/block";
-import { BlockNode, HeadingLevel, InlineNode } from "../core/models/nodes";
 import { CommonMarkState, type ParseFragment } from "./renderer-state";
-import { parseInline, splitHardBreak } from "./parser/inline";
+import { appendInline, splitHardBreak } from "./parser/inline";
 
 /** An open list waiting for more items (possibly nested). */
 interface OpenListFrame {
   /** Committed list id items append to. */
-  id: BlockId;
+  id: NodeId;
   /** Latest item; nested lists open inside it. Null until the first item. */
-  currentItem: BlockId | null;
+  currentItem: NodeId | null;
 }
 
 /**
@@ -19,35 +18,35 @@ interface OpenListFrame {
  * @remarks
  * Constructed with its target and config. Feed it lines with
  * {@link CommonMarkRenderer.writeLine}; it holds its own parse state and
- * commits finished blocks to the target as AST nodes as they complete.
- * Open lists are tracked on a stack so items — including nested ones —
- * append to the right container as they arrive.
+ * writes finished blocks to the target as they complete. Open lists are
+ * tracked on a stack so items — including nested ones — append to the
+ * right container as they arrive.
  *
- * The renderer never touches the DOM: node creation belongs to the target,
- * so the same renderer drives live pages, simulated DOMs, and fully
- * custom targets.
+ * The renderer never touches the DOM: it builds everything through the
+ * write-only target, so the same renderer drives live pages, simulated
+ * DOMs, and fully custom targets.
  *
  * @public
  */
 export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererConfig> {
-  protected _target: Target;
+  protected _target: HTMLTarget;
   private _config: CommonMarkRendererConfig;
   private _state: CommonMarkState;
   private _open: OpenListFrame[] = [];
 
   /**
    * @param target - Destination for rendered output, from `createDOMTarget`
-   * or a custom `Target` implementation.
+   * or a custom `HTMLTarget` implementation.
    * @param config - CommonMark rendering config.
    */
-  constructor(target: Target, config: CommonMarkRendererConfig) {
+  constructor(target: HTMLTarget, config: CommonMarkRendererConfig) {
     this._target = target;
     this._config = config;
     this._state = this._createState((fragment) => this._applyFragment(fragment));
   }
 
   /**
-   * Feed one source line; completed output is committed to the target.
+   * Feed one source line; completed output is written to the target.
    *
    * @param line - Next source line, without its line break.
    */
@@ -56,7 +55,7 @@ export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererCo
   }
 
   /**
-   * Commit the buffered remainder and settle the target.
+   * Write the buffered remainder and settle the target.
    *
    * @returns A promise that resolves once all output has landed in the target.
    */
@@ -66,16 +65,16 @@ export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererCo
   }
 
   /**
-   * Point the renderer at another target; subsequent commits go there.
+   * Point the renderer at another target; subsequent writes go there.
    *
    * @param target - Target receiving future output.
    */
-  setTarget(target: Target): void {
+  setTarget(target: HTMLTarget): void {
     this._target = target;
   }
 
   /**
-   * Replace the renderer config; applies to subsequent commits.
+   * Replace the renderer config; applies to subsequent writes.
    *
    * @param config - Next config.
    */
@@ -96,27 +95,22 @@ export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererCo
 
   protected _applyFragment(fragment: ParseFragment): void {
     switch (fragment.kind) {
-      case "block": {
-        this._target.appendBlock(this.renderBlock(fragment.block));
+      case "block":
+        this.renderBlock(fragment.block);
         break;
-      }
       case "listStart": {
         const top = this._open[this._open.length - 1];
         const parent = top?.currentItem ?? null;
-        const list = { kind: "list", ordered: fragment.ordered } as const;
-        const id =
-          parent === null
-            ? this._target.appendBlock({ ...list })
-            : this._target.appendChild(parent, { ...list });
-        this._open.push({ id, currentItem: null });
+        const list = this._target.createElement(fragment.ordered ? "ol" : "ul");
+        this._target.appendChild(parent, list);
+        this._open.push({ id: list, currentItem: null });
         break;
       }
       case "listItem": {
         const top = this._open[this._open.length - 1] as OpenListFrame;
-        const item = this._target.appendChild(top.id, {
-          kind: "listItem",
-          inlines: parseInline(fragment.text, this.inlineGfm()),
-        });
+        const item = this._target.createElement("li");
+        appendInline(this._target, item, fragment.text, this.inlineGfm());
+        this._target.appendChild(top.id, item);
         top.currentItem = item;
         break;
       }
@@ -141,60 +135,72 @@ export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererCo
   }
 
   /**
-   * Convert one parsed block to an AST node.
+   * Write one parsed block to the target.
    *
-   * @param block - Parsed block to convert.
-   * @returns The AST node to commit.
+   * @param block - Parsed block to write.
    */
-  protected renderBlock(block: Block): BlockNode {
+  protected renderBlock(block: Block): void {
     switch (block.kind) {
       case "heading": {
-        // MatchHeading guarantees 1-6.
-        const level = (block.level ?? 1) as HeadingLevel;
-        return { kind: "heading", level, inlines: this.joinInline(block.lines, " ") };
+        const heading = this._target.createElement(`h${block.level ?? 1}`);
+        this.appendJoinedLines(heading, block.lines);
+        this._target.appendChild(null, heading);
+        break;
       }
-      case "paragraph":
-        return { kind: "paragraph", inlines: this.paragraphInlines(block.lines) };
+      case "paragraph": {
+        const paragraph = this._target.createElement("p");
+        this.appendParagraphLines(paragraph, block.lines);
+        this._target.appendChild(null, paragraph);
+        break;
+      }
       case "fence": {
+        const pre = this._target.createElement("pre");
+        const code = this._target.createElement(
+          "code",
+          block.language === undefined ? {} : { class: `language-${block.language}` },
+        );
         const text = block.lines.join("\n");
-        return {
-          kind: "codeBlock",
-          language: block.language,
-          text: text === "" ? "" : `${text}\n`,
-        };
+        this._target.appendChild(code, this._target.createTextNode(text === "" ? "" : `${text}\n`));
+        this._target.appendChild(pre, code);
+        this._target.appendChild(null, pre);
+        break;
       }
-      case "quote":
-        return { kind: "quote", inlines: this.joinInline(block.lines, " ") };
+      case "quote": {
+        const quote = this._target.createElement("blockquote");
+        const body = this._target.createElement("p");
+        this.appendJoinedLines(body, block.lines);
+        this._target.appendChild(quote, body);
+        this._target.appendChild(null, quote);
+        break;
+      }
       case "rule":
-        return { kind: "thematicBreak" };
+        this._target.appendChild(null, this._target.createElement("hr"));
+        break;
     }
   }
 
   /**
-   * Parse paragraph lines to inlines, honoring two-space hard breaks.
+   * Write paragraph lines into a parent, honoring two-space hard breaks.
    *
+   * @param parentId - Node the lines append to.
    * @param lines - Raw paragraph lines.
-   * @returns Inline nodes in document order.
    */
-  protected paragraphInlines(lines: string[]): InlineNode[] {
-    const inlines: InlineNode[] = [];
+  protected appendParagraphLines(parentId: NodeId, lines: string[]): void {
     lines.forEach((line, at) => {
       const { text, hardBreak } = splitHardBreak(line);
-      inlines.push(...parseInline(text, this.inlineGfm()));
+      appendInline(this._target, parentId, text, this.inlineGfm());
       if (at < lines.length - 1) {
-        inlines.push(hardBreak ? { kind: "break" } : { kind: "text", text: " " });
+        if (hardBreak) this._target.appendChild(parentId, this._target.createElement("br"));
+        else this._target.appendChild(parentId, this._target.createTextNode(" "));
       }
     });
-    return inlines;
   }
 
-  private joinInline(lines: string[], join: string): InlineNode[] {
-    const inlines: InlineNode[] = [];
+  private appendJoinedLines(parentId: NodeId, lines: string[]): void {
     lines.forEach((line, at) => {
-      if (at > 0) inlines.push({ kind: "text", text: join });
-      inlines.push(...parseInline(line, this.inlineGfm()));
+      if (at > 0) this._target.appendChild(parentId, this._target.createTextNode(" "));
+      appendInline(this._target, parentId, line, this.inlineGfm());
     });
-    return inlines;
   }
 }
 
@@ -202,8 +208,7 @@ export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererCo
  * Config for {@link CommonMarkRenderer}.
  *
  * @remarks
- * Reserved for future renderer options. Sanitization lives on the target:
- * see `DOMTargetOptions`.
+ * Reserved for future renderer options.
  *
  * @public
  */

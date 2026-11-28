@@ -1,221 +1,181 @@
 import { describe, expect, it } from "vitest";
-import { createDOMTarget, type InlineNode } from "../src/index";
+import { createDOMTarget } from "../src/index";
 import { makeTestDocument, makeTestRaf } from "./helpers";
 
-function text(content: string): InlineNode[] {
-  return [{ kind: "text", text: content }];
-}
-
-describe("DOMTarget blocks", () => {
-  it("appends leaf blocks", async () => {
+describe("DOMTarget nodes", () => {
+  it("appends built subtrees to the root", async () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
     const target = createDOMTarget(document, node);
-    target.appendBlock({ kind: "paragraph", inlines: text("hi") });
-    target.appendBlock({ kind: "heading", level: 3, inlines: text("t") });
-    target.appendBlock({ kind: "codeBlock", language: "js", text: "x\n" });
-    target.appendBlock({ kind: "codeBlock", text: "y\n" });
-    target.appendBlock({ kind: "quote", inlines: text("q") });
-    target.appendBlock({ kind: "thematicBreak" });
+    const p = target.createElement("p");
+    target.appendChild(p, target.createTextNode("hello "));
+    const strong = target.createElement("strong");
+    target.appendChild(strong, target.createTextNode("world"));
+    target.appendChild(p, strong);
+    target.appendChild(null, p);
+    await target.flush();
+    expect(html()).toBe("<p>hello <strong>world</strong></p>");
+  });
+
+  it("attaches detached subtrees with children", async () => {
+    const { document, container } = makeTestDocument();
+    const { node, html } = container();
+    const target = createDOMTarget(document, node);
+    const ul = target.createElement("ul");
+    const li = target.createElement("li");
+    target.appendChild(li, target.createTextNode("a"));
+    target.appendChild(ul, li);
+    expect(html()).toBe("");
+    target.appendChild(null, ul);
+    await target.flush();
+    expect(html()).toBe("<ul><li>a</li></ul>");
+  });
+
+  it("sets attributes at creation", async () => {
+    const { document, container } = makeTestDocument();
+    const { node, html } = container();
+    const target = createDOMTarget(document, node);
+    const code = target.createElement("code", { class: "language-js" });
+    target.appendChild(null, code);
+    const anchor = target.createElement("a", { href: "https://x.y" });
+    target.appendChild(anchor, target.createTextNode("x"));
+    target.appendChild(null, anchor);
     await target.flush();
     expect(html()).toBe(
-      "<p>hi</p>" +
-        "<h3>t</h3>" +
-        '<pre><code class="language-js">x\n</code></pre>' +
-        "<pre><code>y\n</code></pre>" +
-        "<blockquote><p>q</p></blockquote>" +
-        "<hr>",
+      '<code class="language-js"></code><a href="https://x.y">x</a>',
     );
   });
 
-  it("renders an empty code block without a trailing newline", async () => {
+  it("changes attributes by replacing the node", async () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
     const target = createDOMTarget(document, node);
-    target.appendBlock({ kind: "codeBlock", text: "" });
+    const before = target.createElement("code", { class: "language-js" });
+    target.appendChild(null, before);
+    const after = target.createElement("code", { class: "language-ts" });
+    target.replaceNode(before, after);
     await target.flush();
-    expect(html()).toBe("<pre><code></code></pre>");
+    expect(html()).toBe('<code class="language-ts"></code>');
   });
 
-  it("renders inline runs", async () => {
+  it("replaces children with setTextContent and retires their ids", async () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
     const target = createDOMTarget(document, node);
-    target.appendBlock({
-      kind: "paragraph",
-      inlines: [
-        { kind: "text", text: "a " },
-        { kind: "strong", children: text("b") },
-        { kind: "text", text: " " },
-        { kind: "em", children: text("c") },
-        { kind: "code", text: "d" },
-        { kind: "link", href: "https://x.y", children: text("x") },
-        { kind: "image", src: "p.png", alt: "a" },
-        { kind: "strikethrough", children: text("s") },
-        { kind: "break" },
-        { kind: "text", text: "z" },
-      ],
-    });
+    const p = target.createElement("p");
+    const stale = target.createTextNode("a");
+    target.appendChild(p, stale);
+    target.appendChild(null, p);
+    target.setTextContent(p, "replaced");
     await target.flush();
-    const out = html();
-    expect(out.startsWith("<p>a <strong>b</strong> <em>c</em><code>d</code>")).toBe(true);
-    expect(out).toContain('<a href="https://x.y">x</a>');
-    expect(out).toContain("<img");
-    expect(out).toContain('src="p.png"');
-    expect(out).toContain('alt="a"');
-    expect(out).toContain("<del>s</del>");
-    expect(out).toContain("<br");
-    expect(out.endsWith("z</p>")).toBe(true);
+    expect(html()).toBe("<p>replaced</p>");
+    expect(() => target.setTextContent(stale, "x")).toThrow("Unknown node id");
   });
 
-  it("updates a block in place under a stable id", async () => {
+  it("replaces a node and retires the old id", async () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
     const target = createDOMTarget(document, node);
-    const id = target.appendBlock({ kind: "paragraph", inlines: text("a") });
-    target.updateBlock(id, { kind: "paragraph", inlines: text("b") });
-    await target.flush();
-    expect(html()).toBe("<p>b</p>");
-    target.updateBlock(id, { kind: "paragraph", inlines: text("c") });
-    await target.flush();
-    expect(html()).toBe("<p>c</p>");
-  });
-
-  it("replaces a block and invalidates the old id", async () => {
-    const { document, container } = makeTestDocument();
-    const { node, html } = container();
-    const target = createDOMTarget(document, node);
-    const id = target.appendBlock({ kind: "paragraph", inlines: text("a") });
-    const next = target.replaceBlock(id, { kind: "heading", level: 2, inlines: text("a") });
-    expect(next).not.toBe(id);
+    const p = target.createElement("p");
+    target.appendChild(p, target.createTextNode("a"));
+    target.appendChild(null, p);
+    const h = target.createElement("h2");
+    target.appendChild(h, target.createTextNode("a"));
+    target.replaceNode(p, h);
     await target.flush();
     expect(html()).toBe("<h2>a</h2>");
-    expect(() => target.updateBlock(id, { kind: "paragraph", inlines: text("x") })).toThrow(
-      "Unknown block id",
-    );
+    expect(() => target.setTextContent(p, "x")).toThrow("Unknown node id");
   });
 
-  it("throws for unknown ids", async () => {
+  it("refuses to replace a detached node", async () => {
     const { document, container } = makeTestDocument();
     const { node } = container();
     const target = createDOMTarget(document, node);
-    expect(() => target.updateBlock("nope", { kind: "paragraph", inlines: [] })).toThrow(
-      "Unknown block id",
-    );
-    expect(() => target.replaceBlock("nope", { kind: "paragraph", inlines: [] })).toThrow(
-      "Unknown block id",
-    );
-    expect(() =>
-      target.appendChild("nope", { kind: "listItem", inlines: [] }),
-    ).toThrow("Unknown block id");
+    const first = target.createElement("p");
+    const second = target.createElement("p");
+    expect(() => target.replaceNode(first, second)).toThrow("detached");
     await target.flush();
   });
-});
 
-describe("DOMTarget containers", () => {
-  it("appends list items and nested lists", async () => {
+  it("removes nodes and retires their subtree", async () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
     const target = createDOMTarget(document, node);
-    const list = target.appendBlock({ kind: "list", ordered: false });
-    const item = target.appendChild(list, { kind: "listItem", inlines: text("a") });
-    const nested = target.appendChild(item, { kind: "list", ordered: false });
-    target.appendChild(nested, { kind: "listItem", inlines: text("b") });
-    target.appendChild(list, { kind: "listItem", inlines: text("c") });
+    const first = target.createElement("p");
+    target.appendChild(first, target.createTextNode("a"));
+    target.appendChild(null, first);
+    const second = target.createElement("p");
+    target.appendChild(second, target.createTextNode("b"));
+    target.appendChild(null, second);
+    target.remove(first);
     await target.flush();
-    expect(html()).toBe("<ul><li>a<ul><li>b</li></ul></li><li>c</li></ul>");
+    expect(html()).toBe("<p>b</p>");
+    expect(() => target.setTextContent(first, "x")).toThrow("Unknown node id");
   });
 
-  it("updates a list item", async () => {
+  it("moves attached nodes on append", async () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
     const target = createDOMTarget(document, node);
-    const list = target.appendBlock({ kind: "list", ordered: true });
-    const item = target.appendChild(list, { kind: "listItem", inlines: text("a") });
-    target.updateChild(list, item, { kind: "listItem", inlines: text("b") });
+    const first = target.createElement("ul");
+    target.appendChild(null, first);
+    const second = target.createElement("ul");
+    target.appendChild(null, second);
+    const li = target.createElement("li");
+    target.appendChild(li, target.createTextNode("a"));
+    target.appendChild(first, li);
+    target.appendChild(second, li);
     await target.flush();
-    expect(html()).toBe("<ol><li>b</li></ol>");
+    expect(html()).toBe("<ul></ul><ul><li>a</li></ul>");
   });
 
-  it("appends table rows with alignment", async () => {
-    const { document, container } = makeTestDocument();
-    const { node, html } = container();
-    const target = createDOMTarget(document, node);
-    const table = target.appendBlock({
-      kind: "table",
-      head: [
-        { inlines: text("a"), align: null },
-        { inlines: text("b"), align: "center" },
-      ],
-    });
-    target.appendChild(table, {
-      kind: "tableRow",
-      cells: [
-        { inlines: text("1"), align: null },
-        { inlines: text("2"), align: "center" },
-      ],
-    });
-    await target.flush();
-    expect(html()).toBe(
-      '<table><thead><tr><th>a</th><th align="center">b</th></tr></thead>' +
-        '<tbody><tr><td>1</td><td align="center">2</td></tr></tbody></table>',
-    );
-  });
-
-  it("updates a table row", async () => {
-    const { document, container } = makeTestDocument();
-    const { node, html } = container();
-    const target = createDOMTarget(document, node);
-    const table = target.appendBlock({ kind: "table", head: [{ inlines: text("a"), align: null }] });
-    const row = target.appendChild(table, {
-      kind: "tableRow",
-      cells: [{ inlines: text("1"), align: null }],
-    });
-    target.updateChild(table, row, {
-      kind: "tableRow",
-      cells: [{ inlines: text("2"), align: null }],
-    });
-    await target.flush();
-    expect(html()).toContain("<tbody><tr><td>2</td></tr></tbody>");
-  });
-
-  it("rejects mismatched child updates", async () => {
+  it("throws for unknown ids on every method", async () => {
     const { document, container } = makeTestDocument();
     const { node } = container();
     const target = createDOMTarget(document, node);
-    const first = target.appendBlock({ kind: "list", ordered: false });
-    const second = target.appendBlock({ kind: "list", ordered: false });
-    const item = target.appendChild(first, { kind: "listItem", inlines: text("a") });
-    expect(() =>
-      target.updateChild(second, item, { kind: "listItem", inlines: text("b") }),
-    ).toThrow("is not a child of");
-    expect(() =>
-      target.updateChild(first, "nope", { kind: "listItem", inlines: text("b") }),
-    ).toThrow("Unknown block id");
+    const live = target.createElement("p");
+    expect(() => target.appendChild("nope", live)).toThrow("Unknown node id");
+    expect(() => target.appendChild(null, "nope")).toThrow("Unknown node id");
+    expect(() => target.replaceNode("nope", live)).toThrow("Unknown node id");
+    expect(() => target.replaceNode(live, "nope")).toThrow("Unknown node id");
+    expect(() => target.remove("nope")).toThrow("Unknown node id");
+    expect(() => target.setTextContent("nope", "x")).toThrow("Unknown node id");
     await target.flush();
   });
 
-  it("issues unique ids", async () => {
+  it("issues unique string ids", async () => {
     const { document, container } = makeTestDocument();
     const { node } = container();
     const target = createDOMTarget(document, node);
     const ids = [
-      target.appendBlock({ kind: "paragraph", inlines: [] }),
-      target.appendBlock({ kind: "list", ordered: false }),
+      target.createElement("p"),
+      target.createElement("p"),
+      target.createTextNode("x"),
     ];
-    ids.push(target.appendChild(ids[1] as string, { kind: "listItem", inlines: [] }));
+    expect(ids.every((id) => typeof id === "string")).toBe(true);
     expect(new Set(ids).size).toBe(ids.length);
     await target.flush();
+  });
+
+  it("flushes synchronously", async () => {
+    const { document, container } = makeTestDocument();
+    const { node, html } = container();
+    const target = createDOMTarget(document, node);
+    target.appendChild(null, target.createElement("hr"));
+    expect(target.flush()).toBeUndefined();
+    expect(html()).toContain("<hr");
   });
 });
 
 describe("animated DOMTarget", () => {
-  it("defers updates to animation frames", async () => {
+  it("defers node creation and appends to frames", async () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
     const { raf, runFrames, pendingFrames } = makeTestRaf();
     const target = createDOMTarget(document, node, { raf });
-    target.appendBlock({ kind: "paragraph", inlines: text("a") });
+    const p = target.createElement("p");
+    target.appendChild(p, target.createTextNode("a"));
+    target.appendChild(null, p);
     expect(html()).toBe("");
     expect(pendingFrames()).toBe(1);
     runFrames();
@@ -228,33 +188,59 @@ describe("animated DOMTarget", () => {
     const { node, html } = container();
     const { raf, runFrames } = makeTestRaf();
     const target = createDOMTarget(document, node, { raf });
-    const id = target.appendBlock({ kind: "paragraph", inlines: text("a") });
-    target.updateBlock(id, { kind: "paragraph", inlines: text("b") });
-    const list = target.appendBlock({ kind: "list", ordered: false });
-    target.appendChild(list, { kind: "listItem", inlines: text("c") });
+    const p = target.createElement("p");
+    target.appendChild(null, p);
+    target.setTextContent(p, "a");
+    const q = target.createElement("p");
+    target.replaceNode(p, q);
+    target.setTextContent(q, "b");
     runFrames();
-    expect(html()).toBe("<p>b</p><ul><li>c</li></ul>");
+    expect(html()).toBe("<p>b</p>");
     await target.flush();
   });
 
-  it("streams table rows into the tbody", async () => {
+  it("removes queued nodes before the frame lands", async () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
     const { raf, runFrames } = makeTestRaf();
     const target = createDOMTarget(document, node, { raf });
-    const table = target.appendBlock({
-      kind: "table",
-      head: [{ inlines: text("a"), align: null }],
-    });
-    target.appendChild(table, {
-      kind: "tableRow",
-      cells: [{ inlines: text("1"), align: null }],
-    });
+    const p = target.createElement("p");
+    target.appendChild(null, p);
+    target.remove(p);
     runFrames();
-    expect(html()).toBe(
-      "<table><thead><tr><th>a</th></tr></thead>" +
-        "<tbody><tr><td>1</td></tr></tbody></table>",
-    );
+    expect(html()).toBe("");
+    await target.flush();
+  });
+
+  it("keeps ids usable across frames", async () => {
+    const { document, container } = makeTestDocument();
+    const { node, html } = container();
+    const { raf, runFrames } = makeTestRaf();
+    const target = createDOMTarget(document, node, { raf });
+    const ul = target.createElement("ul");
+    target.appendChild(null, ul);
+    runFrames();
+    const li = target.createElement("li");
+    target.appendChild(ul, li);
+    target.setTextContent(li, "x");
+    runFrames();
+    expect(html()).toBe("<ul><li>x</li></ul>");
+    await target.flush();
+  });
+
+  it("validates ids synchronously", async () => {
+    const { document, container } = makeTestDocument();
+    const { node } = container();
+    const { raf, runFrames } = makeTestRaf();
+    const target = createDOMTarget(document, node, { raf });
+    expect(() => target.appendChild(null, "nope")).toThrow("Unknown node id");
+    expect(() => target.remove("nope")).toThrow("Unknown node id");
+    expect(() => target.setTextContent("nope", "x")).toThrow("Unknown node id");
+    expect(() => target.replaceNode("nope", target.createElement("p"))).toThrow("Unknown node id");
+    expect(() =>
+      target.replaceNode(target.createElement("p"), target.createElement("p")),
+    ).toThrow("detached");
+    runFrames();
     await target.flush();
   });
 
@@ -263,11 +249,11 @@ describe("animated DOMTarget", () => {
     const { node, html } = container();
     const { raf, runFrames } = makeTestRaf();
     const target = createDOMTarget(document, node, { raf });
-    target.appendBlock({ kind: "paragraph", inlines: text("a") });
+    target.appendChild(null, target.createElement("p"));
     const flushed = target.flush();
     runFrames();
     await flushed;
-    expect(html()).toBe("<p>a</p>");
+    expect(html()).toBe("<p></p>");
   });
 
   it("resolves flush immediately when idle", async () => {
@@ -277,69 +263,5 @@ describe("animated DOMTarget", () => {
     const target = createDOMTarget(document, node, { raf });
     await target.flush();
     expect(html()).toBe("");
-  });
-
-  it("validates ids synchronously", async () => {
-    const { document, container } = makeTestDocument();
-    const { node } = container();
-    const { raf } = makeTestRaf();
-    const target = createDOMTarget(document, node, { raf });
-    expect(() => target.updateBlock("nope", { kind: "paragraph", inlines: [] })).toThrow(
-      "Unknown block id",
-    );
-    await target.flush();
-  });
-});
-
-describe("target sanitizer", () => {
-  it("sanitizes every committed node on the sync target", async () => {
-    const { document, container } = makeTestDocument();
-    const { node, html } = container();
-    const seen: string[] = [];
-    const target = createDOMTarget(document, node, {
-      sanitizer: (n) => {
-        seen.push(n.kind);
-        return n;
-      },
-    });
-    const list = target.appendBlock({ kind: "list", ordered: false });
-    target.appendChild(list, { kind: "listItem", inlines: text("a") });
-    target.appendBlock({ kind: "paragraph", inlines: text("b") });
-    await target.flush();
-    expect(seen).toEqual(["list", "listItem", "paragraph"]);
-    expect(html()).toBe("<ul><li>a</li></ul><p>b</p>");
-  });
-
-  it("commits the node returned by the sanitizer", async () => {
-    const { document, container } = makeTestDocument();
-    const { node, html } = container();
-    const target = createDOMTarget(document, node, {
-      sanitizer: (n) =>
-        n.kind === "paragraph" ? { kind: "paragraph", inlines: text("[redacted]") } : n,
-    });
-    target.appendBlock({ kind: "paragraph", inlines: text("secret") });
-    await target.flush();
-    expect(html()).toBe("<p>[redacted]</p>");
-  });
-
-  it("sanitizes animated updates at commit time", async () => {
-    const { document, container } = makeTestDocument();
-    const { node, html } = container();
-    const { raf, runFrames } = makeTestRaf();
-    const seen: string[] = [];
-    const target = createDOMTarget(document, node, {
-      raf,
-      sanitizer: (n) => {
-        seen.push(n.kind);
-        return n;
-      },
-    });
-    target.appendBlock({ kind: "paragraph", inlines: text("a") });
-    // The sanitizer runs when the node commits, not when the frame lands.
-    expect(seen).toEqual(["paragraph"]);
-    expect(html()).toBe("");
-    runFrames();
-    expect(html()).toBe("<p>a</p>");
-    await target.flush();
   });
 });

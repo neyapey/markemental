@@ -84,7 +84,15 @@ The trailing partial block is held back until more input completes it or the str
 
 ## Custom renderers and targets
 
-Renderers consume lines and commit flavor-agnostic AST nodes to a target; they never touch the DOM. Implement `MarkdownRenderer<YourConfig>` to bring your own flavor or wrap a third-party parser, and compose it with any target through `createMarkdownStream`:
+Renderers consume lines and build output through a write-only `HTMLTarget`; they never touch the DOM. Every creation call returns an opaque node id, and a `null` parent addresses the top level:
+
+```ts
+const paragraph = target.createElement("p");
+target.appendChild(paragraph, target.createTextNode("hello"));
+target.appendChild(null, paragraph);
+```
+
+Implement `MarkdownRenderer<YourConfig>` to bring your own flavor or wrap a third-party parser, and compose it with any target through `createMarkdownStream`:
 
 ```ts
 import { createDOMTarget, createMarkdownStream } from "markemental";
@@ -93,15 +101,7 @@ const target = createDOMTarget(document, document.getElementById("out")!);
 const stream = createMarkdownStream(new MyRenderer(target, {}), target);
 ```
 
-A custom renderer owns its constructor and parse state, and implements `writeLine`, `flush`, `setTarget`, and `setConfig`. A custom target implements the same `Target` interface as the DOM targets: `appendBlock`, `updateBlock`, `replaceBlock`, `appendChild`, `updateChild`, and `flush`. Pass a `sanitizer` in the target options to rewrite or drop nodes as they commit:
-
-```ts
-const target = createDOMTarget(document, document.getElementById("out")!, {
-  sanitizer: (node) => node,
-});
-```
-
-See the TSDoc on `createMarkdownStream`, `MarkdownRenderer`, and `Target` for details.
+A custom renderer owns its constructor and parse state, and implements `writeLine`, `flush`, `setTarget`, and `setConfig`. Attributes are fixed when an element is created — pass them to `createElement` and replace the node to change them. A custom target implements the same `HTMLTarget` interface as the DOM targets: `createElement`, `createTextNode`, `appendChild`, `replaceNode`, `remove`, `setTextContent`, and `flush`. Sanitization is up to the renderer: the target creates exactly what it is told to. See the TSDoc on `createMarkdownStream`, `MarkdownRenderer`, and `HTMLTarget` for details.
 
 ## MVP limitations
 

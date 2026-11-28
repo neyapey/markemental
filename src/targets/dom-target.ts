@@ -1,118 +1,117 @@
 import { DOMDocumentLike, DOMNodeLike } from "../core/contracts/dom-like";
-import { BlockId, BlockSanitizer, Target } from "../core/contracts/target";
-import { BlockNode, ChildNode } from "../core/models/nodes";
-import { childAttachPoint, materializeBlock, materializeChild } from "./materialize";
+import { HTMLTarget, NodeId } from "../core/contracts/html-target";
 
-/** A committed node plus the parent it was attached to. */
+/** A tracked node: the DOM node, its parent, and its tracked children. */
 interface TargetEntry {
   node: DOMNodeLike;
-  parent: DOMNodeLike;
-  /** Where this entry's own children attach (the tbody for tables). */
-  attach: DOMNodeLike;
+  /** Parent id, `null` for the container, `undefined` while detached. */
+  parent: NodeId | null | undefined;
+  children: Set<NodeId>;
 }
 
 /**
- * Target that applies AST updates to a DOM container synchronously.
+ * Target that applies node updates to a DOM container synchronously.
  *
  * @remarks
  * Internal implementation behind `createDOMTarget`. Wraps an externally
- * provided container node from a real or simulated DOM.
+ * provided container node from a real or simulated DOM, and tracks ids
+ * to nodes in memory.
  *
  * @internal
  */
-export class DOMTarget implements Target {
+export class DOMTarget implements HTMLTarget {
   private _container: DOMNodeLike;
   private _doc: DOMDocumentLike;
-  private _sanitizer: BlockSanitizer | undefined;
-  private _entries = new Map<BlockId, TargetEntry>();
+  private _entries = new Map<NodeId, TargetEntry>();
   private _nextId = 0;
 
   /**
    * @param targetNode - Container node receiving rendered output.
    * @param document - Document used to create nodes.
-   * @param sanitizer - Optional sanitizer applied to every committed node.
    */
-  constructor(targetNode: DOMNodeLike, document: DOMDocumentLike, sanitizer?: BlockSanitizer) {
+  constructor(targetNode: DOMNodeLike, document: DOMDocumentLike) {
     this._container = targetNode;
     this._doc = document;
-    this._sanitizer = sanitizer;
   }
 
   /**
-   * Append a new top-level block immediately.
+   * Create a detached element node with attributes.
    *
-   * @param block - Block to append.
-   * @returns Id addressing the appended block.
+   * @param tag - Lowercase tag name.
+   * @param attrs - Attributes to set.
+   * @returns Id addressing the new node.
    */
-  appendBlock(block: BlockNode): BlockId {
-    const clean = this._sanitize(block);
-    const node = materializeBlock(this._doc, clean);
-    this._container.appendChild(node);
-    return this._store(node, this._container, childAttachPoint(node, clean));
+  createElement(tag: string, attrs: Record<string, string> = {}): NodeId {
+    const node = this._doc.createElement(tag);
+    for (const [name, value] of Object.entries(attrs)) node.setAttribute?.(name, value);
+    return this._store(node, undefined);
   }
 
   /**
-   * Update an existing block, keeping its id.
+   * Create a detached text node.
    *
-   * @param id - Block to update.
-   * @param block - Replacement content.
+   * @param text - Text content.
+   * @returns Id addressing the new node.
    */
-  updateBlock(id: BlockId, block: BlockNode): void {
+  createTextNode(text: string): NodeId {
+    return this._store(this._doc.createTextNode(text), undefined);
+  }
+
+  /**
+   * Append a child to a parent, or to the top level for a `null` parent.
+   *
+   * @param parent - Receiving node, or `null` for the top level.
+   * @param child - Node to append.
+   */
+  appendChild(parent: NodeId | null, child: NodeId): void {
+    const entry = this._must(child);
+    const attachTo = parent === null ? this._container : this._must(parent).node;
+    attachTo.appendChild(entry.node);
+    this._reparent(child, parent);
+  }
+
+  /**
+   * Replace an attached node with another node, retiring the old id.
+   *
+   * @param oldId - Attached node to replace.
+   * @param newId - Replacement node.
+   */
+  replaceNode(oldId: NodeId, newId: NodeId): void {
+    if (oldId === newId) return;
+    const old = this._must(oldId);
+    const fresh = this._must(newId);
+    if (old.parent === undefined) throw new Error(`Cannot replace detached node: ${oldId}`);
+    const attachTo = old.parent === null ? this._container : this._must(old.parent).node;
+    attachTo.replaceChild(fresh.node, old.node);
+    this._reparent(newId, old.parent);
+    this._retire(oldId);
+  }
+
+  /**
+   * Detach a node and retire its id.
+   *
+   * @param id - Node to remove.
+   */
+  remove(id: NodeId): void {
     const entry = this._must(id);
-    const clean = this._sanitize(block);
-    const fresh = materializeBlock(this._doc, clean);
-    entry.parent.replaceChild(fresh, entry.node);
-    entry.node = fresh;
-    entry.attach = childAttachPoint(fresh, clean);
-  }
-
-  /**
-   * Replace an existing block, retiring its id.
-   *
-   * @param id - Block to replace.
-   * @param block - Replacement block.
-   * @returns Id addressing the replacement.
-   */
-  replaceBlock(id: BlockId, block: BlockNode): BlockId {
-    const entry = this._must(id);
-    const clean = this._sanitize(block);
-    const fresh = materializeBlock(this._doc, clean);
-    entry.parent.replaceChild(fresh, entry.node);
-    this._entries.delete(id);
-    return this._store(fresh, entry.parent, childAttachPoint(fresh, clean));
-  }
-
-  /**
-   * Append a child item inside a container block immediately.
-   *
-   * @param parentId - Container receiving the child.
-   * @param child - Child to append.
-   * @returns Id addressing the appended child.
-   */
-  appendChild(parentId: BlockId, child: ChildNode): BlockId {
-    const parent = this._must(parentId);
-    const node = materializeChild(this._doc, this._sanitize(child));
-    parent.attach.appendChild(node);
-    return this._store(node, parent.attach, node);
-  }
-
-  /**
-   * Update an existing child item, keeping both ids.
-   *
-   * @param parentId - Container holding the child.
-   * @param childId - Child to update.
-   * @param child - Replacement content.
-   */
-  updateChild(parentId: BlockId, childId: BlockId, child: ChildNode): void {
-    const parent = this._must(parentId);
-    const entry = this._must(childId);
-    if (entry.parent !== parent.attach) {
-      throw new Error(`updateChild: ${childId} is not a child of ${parentId}`);
+    if (entry.parent !== undefined) {
+      const attachTo = entry.parent === null ? this._container : this._must(entry.parent).node;
+      attachTo.removeChild(entry.node);
     }
-    const fresh = materializeChild(this._doc, this._sanitize(child));
-    entry.parent.replaceChild(fresh, entry.node);
-    entry.node = fresh;
-    entry.attach = fresh;
+    this._retire(id);
+  }
+
+  /**
+   * Replace a node's children with a single text run.
+   *
+   * @param node - Node to update.
+   * @param text - Replacement text.
+   */
+  setTextContent(node: NodeId, text: string): void {
+    const entry = this._must(node);
+    entry.node.textContent = text;
+    for (const child of [...entry.children]) this._retire(child);
+    entry.children.clear();
   }
 
   /**
@@ -120,20 +119,35 @@ export class DOMTarget implements Target {
    */
   flush(): void {}
 
-  private _sanitize<T extends BlockNode | ChildNode>(node: T): T {
-    return (this._sanitizer === undefined ? node : this._sanitizer(node)) as T;
-  }
-
-  private _must(id: BlockId): TargetEntry {
+  private _must(id: NodeId): TargetEntry {
     const entry = this._entries.get(id);
-    if (entry === undefined) throw new Error(`Unknown block id: ${id}`);
+    if (entry === undefined) throw new Error(`Unknown node id: ${id}`);
     return entry;
   }
 
-  private _store(node: DOMNodeLike, parent: DOMNodeLike, attach: DOMNodeLike): BlockId {
+  private _store(node: DOMNodeLike, parent: NodeId | null | undefined): NodeId {
     this._nextId += 1;
     const id = `n${this._nextId}`;
-    this._entries.set(id, { node, parent, attach });
+    this._entries.set(id, { node, parent, children: new Set() });
     return id;
+  }
+
+  private _reparent(child: NodeId, parent: NodeId | null): void {
+    const entry = this._entries.get(child) as TargetEntry;
+    if (entry.parent !== undefined && entry.parent !== null) {
+      this._entries.get(entry.parent)?.children.delete(child);
+    }
+    entry.parent = parent;
+    if (parent !== null) this._entries.get(parent)?.children.add(child);
+  }
+
+  private _retire(id: NodeId): void {
+    const entry = this._entries.get(id);
+    if (entry === undefined) return;
+    for (const child of [...entry.children]) this._retire(child);
+    if (entry.parent !== undefined && entry.parent !== null) {
+      this._entries.get(entry.parent)?.children.delete(id);
+    }
+    this._entries.delete(id);
   }
 }
