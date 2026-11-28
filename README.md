@@ -114,6 +114,8 @@ Single-line list items with basic indented nesting, single-paragraph quotes, and
 
 ## Development
 
+Development needs Node 22 or newer for the toolchain; the published package itself runs on Node 18 and up.
+
 ```sh
 npm install
 npm run check   # typecheck + build + test
