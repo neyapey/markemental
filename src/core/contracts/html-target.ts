@@ -99,7 +99,8 @@ export interface HTMLTarget {
    *
    * @param tag - Lowercase tag name (for example `"p"`).
    * @param attrs - Attributes to set. Fixed at creation: replace the node
-   * to change them.
+   * to change them. Targets whose DOM cannot set attributes throw when
+   * this is non-empty.
    * @returns Id addressing the new node.
    */
   createElement(tag: string, attrs?: Record<string, string>): NodeId;

@@ -7,6 +7,18 @@ import {
   UnknownNodeError,
 } from "../core/contracts/html-target";
 
+/**
+ * Throw when attributes were requested but the DOM cannot set them.
+ *
+ * @param node - Freshly created node.
+ * @param attrs - Requested attributes.
+ */
+function assertAttributesSupported(node: DOMNodeLike, attrs: Record<string, string>): void {
+  if (Object.keys(attrs).length > 0 && typeof node.setAttribute !== "function") {
+    throw new Error("Cannot set attributes: this DOM does not implement setAttribute");
+  }
+}
+
 /** Sync id graph: validated at call time so renderer bugs throw loudly. */
 interface GraphEntry {
   /** Parent id, `null` for the container, `undefined` while detached. */
@@ -60,6 +72,7 @@ export class AnimatedDOMTarget implements HTMLTarget {
     const id = this._mint();
     this._enqueue(() => {
       const node = this._doc.createElement(tag);
+      assertAttributesSupported(node, attrs);
       for (const [name, value] of Object.entries(attrs)) node.setAttribute?.(name, value);
       this._nodes.set(id, node);
     });

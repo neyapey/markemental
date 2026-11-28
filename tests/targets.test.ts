@@ -4,9 +4,51 @@ import {
   HierarchyError,
   UnknownNodeError,
   createDOMTarget,
+  type DOMDocumentLike,
+  type DOMNodeLike,
   type HTMLTarget,
 } from "../src/index";
 import { makeTestDocument, makeTestRaf } from "./helpers";
+
+/** Minimal DOM node without attribute support. */
+function makeBareNode(): DOMNodeLike {
+  const children: DOMNodeLike[] = [];
+  return {
+    nodeType: 1,
+    textContent: null,
+    childNodes: children,
+    ownerDocument: null,
+    appendChild: (child) => {
+      children.push(child);
+      return child;
+    },
+    insertBefore: (child) => {
+      children.unshift(child);
+      return child;
+    },
+    removeChild: (child) => {
+      const at = children.indexOf(child);
+      if (at !== -1) children.splice(at, 1);
+      return child;
+    },
+    replaceChild: (replacement, old) => {
+      const at = children.indexOf(old);
+      if (at !== -1) children[at] = replacement;
+      return old;
+    },
+  };
+}
+
+/** Minimal document without attribute support. */
+function makeBareDocument(): { document: DOMDocumentLike; target: DOMNodeLike } {
+  return {
+    document: {
+      createElement: () => makeBareNode(),
+      createTextNode: () => makeBareNode(),
+    },
+    target: makeBareNode(),
+  };
+}
 
 /** Run a throwing closure and return the error. */
 function catchSync(fn: () => void): unknown {
@@ -60,6 +102,15 @@ describe("DOMTarget nodes", () => {
     expect(html()).toBe(
       '<code class="language-js"></code><a href="https://x.y">x</a>',
     );
+  });
+
+  it("throws when the DOM cannot set attributes", async () => {
+    const { document, target: container } = makeBareDocument();
+    const target = createDOMTarget(document, container);
+    expect(() => target.createElement("a", { href: "https://x.y" })).toThrow("setAttribute");
+    const plain = target.createElement("p");
+    target.appendChild(null, plain);
+    await target.flush();
   });
 
   it("changes attributes by replacing the node", async () => {
@@ -225,6 +276,15 @@ describe("animated DOMTarget", () => {
     target.remove(p);
     runFrames();
     expect(html()).toBe("");
+    await target.flush();
+  });
+
+  it("throws on frames when the DOM cannot set attributes", async () => {
+    const { document, target: container } = makeBareDocument();
+    const { raf, runFrames } = makeTestRaf();
+    const target = createDOMTarget(document, container, { raf });
+    target.createElement("a", { href: "https://x.y" });
+    expect(() => runFrames()).toThrow("setAttribute");
     await target.flush();
   });
 

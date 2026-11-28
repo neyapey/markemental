@@ -7,6 +7,18 @@ import {
   UnknownNodeError,
 } from "../core/contracts/html-target";
 
+/**
+ * Throw when attributes were requested but the DOM cannot set them.
+ *
+ * @param node - Freshly created node.
+ * @param attrs - Requested attributes.
+ */
+function assertAttributesSupported(node: DOMNodeLike, attrs: Record<string, string>): void {
+  if (Object.keys(attrs).length > 0 && typeof node.setAttribute !== "function") {
+    throw new Error("Cannot set attributes: this DOM does not implement setAttribute");
+  }
+}
+
 /** A tracked node: the DOM node, its parent, and its tracked children. */
 interface TargetEntry {
   node: DOMNodeLike;
@@ -49,6 +61,7 @@ export class DOMTarget implements HTMLTarget {
    */
   createElement(tag: string, attrs: Record<string, string> = {}): NodeId {
     const node = this._doc.createElement(tag);
+    assertAttributesSupported(node, attrs);
     for (const [name, value] of Object.entries(attrs)) node.setAttribute?.(name, value);
     return this._store(node, undefined);
   }
