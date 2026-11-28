@@ -112,6 +112,18 @@ A custom renderer owns its constructor and parse state, and implements `writeLin
 
 Single-line list items with basic indented nesting, single-paragraph quotes, and same-line code spans. No task lists, lazy list continuation, bare-URL autolinking, footnotes, or raw HTML passthrough yet.
 
+## Roadmap
+
+- [x] Github repo and npm package
+- [ ] (in progress) project architecture and MVP
+- [ ] Full CommonMark implementation
+- [ ] Full GFM implementation
+- [ ] Integrated sanitizer
+- [ ] Server-side rendering support
+- [ ] Client side rendering support
+- [ ] HTMX support
+- [ ] Extensions feature
+
 ## Development
 
 Development needs Node 22 or newer for the toolchain; the published package itself runs on Node 18 and up.
