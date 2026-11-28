@@ -40,7 +40,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git@git-neya:neyapey/markemental.git"
+    "url": "https://github.com/neyapey/markemental"
   },
   "publishConfig": {
     "access": "public"
