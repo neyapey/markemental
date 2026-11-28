@@ -70,10 +70,11 @@ export class AnimatedDOMTarget implements HTMLTarget {
    */
   createElement(tag: string, attrs: Record<string, string> = {}): NodeId {
     const id = this._mint();
+    const snap = { ...attrs };
     this._enqueue(() => {
       const node = this._doc.createElement(tag);
-      assertAttributesSupported(node, attrs);
-      for (const [name, value] of Object.entries(attrs)) node.setAttribute?.(name, value);
+      assertAttributesSupported(node, snap);
+      for (const [name, value] of Object.entries(snap)) node.setAttribute?.(name, value);
       this._nodes.set(id, node);
     });
     return id;

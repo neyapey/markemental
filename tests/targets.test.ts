@@ -304,6 +304,20 @@ describe("animated DOMTarget", () => {
     await target.flush();
   });
 
+  it("snapshots attributes at creation time", async () => {
+    const { document, container } = makeTestDocument();
+    const { node, html } = container();
+    const { raf, runFrames } = makeTestRaf();
+    const target = createDOMTarget(document, node, { raf });
+    const attrs = { class: "a" };
+    const el = target.createElement("code", attrs);
+    attrs.class = "b";
+    target.appendChild(null, el);
+    runFrames();
+    expect(html()).toBe('<code class="a"></code>');
+    await target.flush();
+  });
+
   it("validates ids synchronously", async () => {
     const { document, container } = makeTestDocument();
     const { node } = container();
