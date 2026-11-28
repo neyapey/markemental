@@ -99,8 +99,8 @@ export class DOMTarget implements HTMLTarget {
   replaceNode(oldId: NodeId, newId: NodeId): void {
     const old = this._must(oldId);
     const fresh = this._must(newId);
-    if (oldId === newId) return;
     if (old.parent === undefined) throw new DetachedNodeError(oldId);
+    if (oldId === newId) return;
     this._assertAcyclic(newId, old.parent);
     const attachTo = old.parent === null ? this._container : this._must(old.parent).node;
     attachTo.replaceChild(fresh.node, old.node);

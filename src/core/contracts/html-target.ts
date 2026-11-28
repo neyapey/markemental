@@ -123,7 +123,8 @@ export interface HTMLTarget {
   appendChild(parent: NodeId | null, child: NodeId): void;
   /**
    * Replace an attached node with another node, which takes its position.
-   * The old id is retired. Replacing a detached node throws.
+   * The old id is retired. Replacing a detached node throws; replacing a
+   * node with itself is a no-op.
    *
    * @param oldId - Attached node to replace.
    * @param newId - Replacement node.

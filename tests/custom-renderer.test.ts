@@ -128,9 +128,9 @@ class CollectingTarget implements HTMLTarget {
   replaceNode(oldId: NodeId, newId: NodeId): void {
     this._must(oldId);
     this._must(newId);
-    if (oldId === newId) return;
     const parent = this._parents.get(oldId);
     if (parent === undefined) throw new DetachedNodeError(oldId);
+    if (oldId === newId) return;
     this._assertAcyclic(newId, parent);
     this._detach(newId);
     const siblings = parent === null ? this._roots : (this._nodes.get(parent) as CollectedNode).children;

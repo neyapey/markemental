@@ -389,6 +389,13 @@ describe("target errors", () => {
     const replacement = catchSync(() => target.replaceNode(li, ul));
     expect(replacement).toBeInstanceOf(HierarchyError);
 
+    const attached = target.createElement("section");
+    target.appendChild(null, attached);
+    target.replaceNode(attached, attached);
+    const lone = target.createElement("section");
+    const sameDetached = catchSync(() => target.replaceNode(lone, lone));
+    expect(sameDetached).toBeInstanceOf(DetachedNodeError);
+
     await settle();
   }
 

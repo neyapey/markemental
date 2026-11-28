@@ -119,8 +119,8 @@ export class AnimatedDOMTarget implements HTMLTarget {
   replaceNode(oldId: NodeId, newId: NodeId): void {
     const old = this._mustGraph(oldId);
     this._mustGraph(newId);
-    if (oldId === newId) return;
     if (old.parent === undefined) throw new DetachedNodeError(oldId);
+    if (oldId === newId) return;
     this._assertAcyclic(newId, old.parent);
     const parent = old.parent;
     this._reparentGraph(newId, parent);
