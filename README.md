@@ -152,6 +152,8 @@ Single-line list items with basic indented nesting, single-paragraph quotes, and
 - [ ] Client side rendering support
 - [ ] HTMX support
 - [ ] Extensions feature
+- [ ] Parallel pipeline (separate pipeline with different contracts for efficient parallel rendering)
+- [ ] Documentation webpage (GitHub Pages)
 
 ## Development
 
