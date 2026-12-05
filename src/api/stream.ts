@@ -101,7 +101,7 @@ export class MarkdownStream<Config> extends WritableStream<string> {
   }
 
   /**
-   * Reuse this stream for another target: subsequent commits go there.
+   * Retarget this stream for another target: subsequent commits go there.
    *
    * @param target - Target receiving future output.
    * @throws {@link ClosedStreamError} when the stream is closed or

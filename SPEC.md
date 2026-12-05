@@ -56,7 +56,7 @@ interface.
   targets, otherwise a promise resolving once every update has landed.
 
 Error contract. Misuse reports through dedicated errors carrying the
-offending ids:
+offending context:
 
 | Operation | Error |
 |---|---|
