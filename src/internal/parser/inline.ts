@@ -1,4 +1,4 @@
-import { HTMLTarget, NodeId } from "../../core/contracts/html-target";
+import { HTMLTarget, NodeId } from "../../api/html-target";
 
 const ESCAPABLE_RE = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/;
 const AUTOLINK_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:[^<>\s]*$/;

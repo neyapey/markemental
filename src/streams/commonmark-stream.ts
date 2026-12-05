@@ -1,31 +1,48 @@
-import { DOMDocumentLike, DOMNodeLike } from "../core/contracts/dom-like";
-import { MarkdownPipeline } from "../core/contracts/pipeline";
+import { MarkdownStream } from "../api/markdown-stream";
+import { DOMDocumentLike, DOMNodeLike, RAF } from "../targets/dom-like";
 import { CommonMarkRenderer, CommonMarkRendererConfig } from "../renderers/commonmark";
-import { DOMTargetOptions, createDOMTarget } from "../targets/create-dom-target";
-import { createMarkdownStream } from "./markdown-stream";
+import { createDOMTarget } from "../targets/create-dom-target";
+
+/**
+ * Options for {@link createCommonMarkStream}.
+ *
+ * @public
+ */
+export interface CommonMarkStreamOptions {
+  /** Container node receiving rendered output. */
+  container: DOMNodeLike;
+  /**
+   * Document used to create nodes: a real browser document for live pages,
+   * or a simulated one such as linkedom for server-side rendering.
+   */
+  document: DOMDocumentLike;
+  /** CommonMark rendering config. */
+  config?: CommonMarkRendererConfig;
+  /**
+   * Optional frame scheduler. When provided, DOM writes are batched on
+   * animation frames; otherwise updates apply synchronously.
+   */
+  raf?: RAF;
+}
 
 /**
  * Create a CommonMark stream rendering into the given container.
  *
  * @remarks
- * The environment is implicit: pass a real browser document for live pages
- * or a simulated one such as linkedom for server-side rendering. Pass
- * target options to batch DOM writes on animation frames.
+ * One-call wiring of a DOM target, a `CommonMarkRenderer`, and a
+ * `MarkdownStream`. For a custom renderer or target, wire them yourself
+ * with `new MarkdownStream(renderer)`.
  *
- * @param target - Container node receiving rendered output.
- * @param dom - Document used to create nodes.
- * @param config - CommonMark rendering config.
- * @param targetOptions - Frame scheduler for the DOM target.
- * @returns The configured pipeline.
+ * @param options - Container, document, config, and optional frame scheduler.
+ * @returns The configured stream.
  *
  * @example
  * ```ts
- * const stream = createCommonMarkStream(
- *   document.getElementById("out")!,
+ * const stream = createCommonMarkStream({
+ *   container: document.getElementById("out")!,
  *   document,
- *   {},
- *   { raf: requestAnimationFrame },
- * );
+ *   raf: requestAnimationFrame,
+ * });
  * const writer = stream.getWriter();
  * await writer.write("# Hello\n");
  * await writer.close();
@@ -34,11 +51,9 @@ import { createMarkdownStream } from "./markdown-stream";
  * @public
  */
 export function createCommonMarkStream(
-  target: DOMNodeLike,
-  dom: DOMDocumentLike,
-  config: CommonMarkRendererConfig,
-  targetOptions?: DOMTargetOptions,
-): MarkdownPipeline<CommonMarkRendererConfig> {
-  const domTarget = createDOMTarget(dom, target, targetOptions);
-  return createMarkdownStream(new CommonMarkRenderer(domTarget, config), domTarget);
+  options: CommonMarkStreamOptions,
+): MarkdownStream<CommonMarkRendererConfig> {
+  const { container, document, config = {}, raf } = options;
+  const target = createDOMTarget({ document, container, raf });
+  return new MarkdownStream(new CommonMarkRenderer(target, config));
 }

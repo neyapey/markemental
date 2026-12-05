@@ -2,9 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   DetachedNodeError,
   HierarchyError,
+  MarkdownStream,
   UnknownNodeError,
   createDOMTarget,
-  createMarkdownStream,
+  escapeHTML,
   type HTMLTarget,
   type MarkdownRenderer,
   type NodeId,
@@ -24,6 +25,14 @@ class LineParagraphRenderer implements MarkdownRenderer<LinePrefixConfig> {
   constructor(target: HTMLTarget, config: LinePrefixConfig = {}) {
     this._target = target;
     this._config = config;
+  }
+
+  get target(): HTMLTarget {
+    return this._target;
+  }
+
+  get config(): LinePrefixConfig {
+    return this._config;
   }
 
   writeLine(line: string): void {
@@ -172,15 +181,11 @@ class CollectingTarget implements HTMLTarget {
   }
 }
 
-function escapeHTML(text: string): string {
-  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
-
 describe("user-provided renderer", () => {
-  it("renders through createMarkdownStream with a DOM target", async () => {
+  it("renders through MarkdownStream with a DOM target", async () => {
     const { document, target, html } = makeTestDom();
-    const domTarget = createDOMTarget(document, target);
-    const stream = createMarkdownStream(new LineParagraphRenderer(domTarget, {}), domTarget);
+    const domTarget = createDOMTarget({ document, container: target });
+    const stream = new MarkdownStream(new LineParagraphRenderer(domTarget));
     const writer = stream.getWriter();
     await writer.write("hello\nwor");
     expect(html()).toBe('<p class="line">hello</p>');
@@ -195,8 +200,8 @@ describe("user-provided renderer", () => {
   it("composes with a frame-batched target", async () => {
     const { document, target, html } = makeTestDom();
     const { raf, runFrames, pendingFrames } = makeTestRaf();
-    const domTarget = createDOMTarget(document, target, { raf });
-    const stream = createMarkdownStream(new LineParagraphRenderer(domTarget, {}), domTarget);
+    const domTarget = createDOMTarget({ document, container: target, raf });
+    const stream = new MarkdownStream(new LineParagraphRenderer(domTarget));
     const writer = stream.getWriter();
     await writer.write("a\nb\n");
     expect(html()).toBe("");
@@ -211,7 +216,7 @@ describe("user-provided renderer", () => {
 
   it("works with a fully custom target", async () => {
     const collecting = new CollectingTarget();
-    const stream = createMarkdownStream(new LineParagraphRenderer(collecting, {}), collecting);
+    const stream = new MarkdownStream(new LineParagraphRenderer(collecting));
     const writer = stream.getWriter();
     await writer.write("x\ny\n");
     await writer.close();
@@ -223,13 +228,13 @@ describe("user-provided renderer", () => {
     const { document, container } = makeTestDocument();
     const first = container();
     const second = container();
-    const targetA = createDOMTarget(document, first.node);
-    const stream = createMarkdownStream(new LineParagraphRenderer(targetA, {}), targetA);
+    const targetA = createDOMTarget({ document, container: first.node });
+    const stream = new MarkdownStream(new LineParagraphRenderer(targetA));
     const writer = stream.getWriter();
     await writer.write("a\n");
     expect(first.html()).toBe('<p class="line">a</p>');
     stream.setConfig({ prefix: "|" });
-    stream.setTarget(createDOMTarget(document, second.node));
+    stream.setTarget(createDOMTarget({ document, container: second.node }));
     await writer.write("b\n");
     await writer.close();
     writer.releaseLock();

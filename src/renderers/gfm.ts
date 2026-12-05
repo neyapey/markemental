@@ -1,9 +1,11 @@
-import { HTMLTarget, NodeId } from "../core/contracts/html-target";
-import { MarkdownRenderer } from "../core/contracts/renderer";
-import { CommonMarkRenderer, CommonMarkRendererConfig } from "./commonmark";
-import { appendInline } from "./parser/inline";
-import { GFMState, type ParseFragment } from "./renderer-state";
-import { parseTableAlignment, splitTableRow, type TableAlignment } from "./parser/blocks";
+import { HTMLTarget, NodeId } from "../api/html-target";
+import { MarkdownRenderer } from "../api/markdown-renderer";
+import type { ParseFragment } from "../internal/fragments";
+import { GFMState } from "../internal/parser-state";
+import { appendInline } from "../internal/parser/inline";
+import { parseTableAlignment, splitTableRow, type TableAlignment } from "../internal/parser/blocks";
+import { ListStack, renderLeafBlock } from "../internal/render-shared";
+import type { CommonMarkRendererConfig } from "./commonmark";
 
 /**
  * Renderer for GitHub Flavored Markdown.
@@ -14,47 +16,102 @@ import { parseTableAlignment, splitTableRow, type TableAlignment } from "./parse
  * widths come from the header row, short rows are padded, and extra cells
  * on wide rows are kept as unaligned cells.
  *
+ * Standalone: shares internal helpers with `CommonMarkRenderer`, but
+ * extends nothing flavor-specific.
+ *
  * @public
  */
-export class GFMRenderer extends CommonMarkRenderer implements MarkdownRenderer<GFMRendererConfig> {
-  private _table: { body: NodeId; aligns: Array<TableAlignment | null>; width: number } | null =
-    null;
+export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
+  private _target: HTMLTarget;
+  private _config: GFMRendererConfig;
+  private _state: GFMState;
+  private _lists: ListStack;
+  private _table: {
+    scope: HTMLTarget;
+    body: NodeId;
+    aligns: Array<TableAlignment | null>;
+    width: number;
+  } | null = null;
 
   /**
    * @param target - Destination for rendered output, from `createDOMTarget`
    * or a custom `HTMLTarget` implementation.
    * @param config - GFM rendering config.
    */
-  constructor(target: HTMLTarget, config: GFMRendererConfig) {
-    super(target, config);
+  constructor(target: HTMLTarget, config: GFMRendererConfig = {}) {
+    this._target = target;
+    this._config = config;
+    this._state = new GFMState((fragment) => this._applyFragment(fragment));
+    this._lists = new ListStack(target, true);
   }
 
   /**
-   * GFM-only inlines are enabled.
-   *
-   * @returns True.
+   * Target receiving committed output.
    */
-  protected override inlineGfm(): boolean {
-    return true;
+  get target(): HTMLTarget {
+    return this._target;
   }
 
   /**
-   * Create the GFM parser state.
-   *
-   * @param emit - Receives parse fragments in document order.
-   * @returns The state for this renderer.
+   * Config applying to subsequent commits.
    */
-  protected override _createState(emit: (fragment: ParseFragment) => void): GFMState {
-    return new GFMState(emit);
+  get config(): GFMRendererConfig {
+    return this._config;
   }
 
   /**
-   * Apply a fragment, handling tables here and delegating the rest.
+   * Feed one source line; completed output is written to the target.
    *
-   * @param fragment - Fragment to apply.
+   * @param line - Next source line, without its line break.
    */
-  protected override _applyFragment(fragment: ParseFragment): void {
+  writeLine(line: string): void {
+    this._state.addLine(line);
+  }
+
+  /**
+   * Write the buffered remainder and settle the target.
+   *
+   * @returns A promise that resolves once all output has landed in the target.
+   */
+  async flush(): Promise<void> {
+    this._state.flush();
+    await this._target.flush();
+  }
+
+  /**
+   * Point the renderer at another target. Open lists and tables drain
+   * into the previous target; only newly opened blocks go to the new one.
+   *
+   * @param target - Target receiving future output.
+   */
+  setTarget(target: HTMLTarget): void {
+    this._target = target;
+    this._lists.setTarget(target);
+  }
+
+  /**
+   * Replace the renderer config; applies to subsequent writes.
+   *
+   * @param config - Next config.
+   */
+  setConfig(config: GFMRendererConfig): void {
+    this._config = config;
+  }
+
+  private _applyFragment(fragment: ParseFragment): void {
     switch (fragment.kind) {
+      case "block":
+        renderLeafBlock(this._target, fragment.block, true);
+        break;
+      case "listStart":
+        this._lists.openList(fragment.ordered);
+        break;
+      case "listItem":
+        this._lists.addItem(fragment.text);
+        break;
+      case "listEnd":
+        this._lists.closeList();
+        break;
       case "tableHead":
         this._applyTableHead(fragment.headLine, fragment.delimLine);
         break;
@@ -63,9 +120,6 @@ export class GFMRenderer extends CommonMarkRenderer implements MarkdownRenderer<
         break;
       case "tableEnd":
         this._applyTableEnd();
-        break;
-      default:
-        super._applyFragment(fragment);
         break;
     }
   }
@@ -76,25 +130,28 @@ export class GFMRenderer extends CommonMarkRenderer implements MarkdownRenderer<
    * @param headLine - Raw header row line.
    * @param delimLine - Delimiter row line carrying column alignment.
    */
-  protected _applyTableHead(headLine: string, delimLine: string): void {
+  private _applyTableHead(headLine: string, delimLine: string): void {
+    // The open table binds its target, so rows drain into it even across
+    // a mid-stream retarget.
+    const scope = this._target;
     const header = splitTableRow(headLine);
     const aligns = splitTableRow(delimLine).map(parseTableAlignment);
     const width = header.length;
-    const table = this._target.createElement("table");
-    const head = this._target.createElement("thead");
-    const headRow = this._target.createElement("tr");
+    const table = scope.createElement("table");
+    const head = scope.createElement("thead");
+    const headRow = scope.createElement("tr");
     for (let col = 0; col < width; col++) {
       const align = aligns[col] ?? null;
-      const cell = this._target.createElement("th", align === null ? {} : { align });
-      appendInline(this._target, cell, header[col] ?? "", true);
-      this._target.appendChild(headRow, cell);
+      const cell = scope.createElement("th", align === null ? {} : { align });
+      appendInline(scope, cell, header[col] ?? "", true);
+      scope.appendChild(headRow, cell);
     }
-    this._target.appendChild(head, headRow);
-    this._target.appendChild(table, head);
-    const body = this._target.createElement("tbody");
-    this._target.appendChild(table, body);
-    this._target.appendChild(null, table);
-    this._table = { body, aligns, width };
+    scope.appendChild(head, headRow);
+    scope.appendChild(table, head);
+    const body = scope.createElement("tbody");
+    scope.appendChild(table, body);
+    scope.appendChild(null, table);
+    this._table = { scope, body, aligns, width };
   }
 
   /**
@@ -102,29 +159,30 @@ export class GFMRenderer extends CommonMarkRenderer implements MarkdownRenderer<
    *
    * @param line - Raw body row line.
    */
-  protected _applyTableRow(line: string): void {
+  private _applyTableRow(line: string): void {
     const table = this._table;
     if (table === null) return;
+    const scope = table.scope;
     const cells = splitTableRow(line);
-    const row = this._target.createElement("tr");
+    const row = scope.createElement("tr");
     for (let col = 0; col < table.width; col++) {
       const align = table.aligns[col] ?? null;
-      const cell = this._target.createElement("td", align === null ? {} : { align });
-      appendInline(this._target, cell, cells[col] ?? "", true);
-      this._target.appendChild(row, cell);
+      const cell = scope.createElement("td", align === null ? {} : { align });
+      appendInline(scope, cell, cells[col] ?? "", true);
+      scope.appendChild(row, cell);
     }
     for (let col = table.width; col < cells.length; col++) {
-      const cell = this._target.createElement("td");
-      appendInline(this._target, cell, cells[col] as string, true);
-      this._target.appendChild(row, cell);
+      const cell = scope.createElement("td");
+      appendInline(scope, cell, cells[col] as string, true);
+      scope.appendChild(row, cell);
     }
-    this._target.appendChild(table.body, row);
+    scope.appendChild(table.body, row);
   }
 
   /**
    * Close the open table.
    */
-  protected _applyTableEnd(): void {
+  private _applyTableEnd(): void {
     this._table = null;
   }
 }

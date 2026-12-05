@@ -91,6 +91,11 @@ export class HierarchyError extends Error {
  * node moves it, and unknown ids throw. Custom targets (collectors,
  * serializers, remote renderers) implement this same interface.
  *
+ * The target never sanitizes: it creates exactly the tags and attributes
+ * it is told to. Sanitization is the renderer's job — a renderer that
+ * passes untrusted input through (raw HTML, link targets) must filter it
+ * before calling the target.
+ *
  * @public
  */
 export interface HTMLTarget {

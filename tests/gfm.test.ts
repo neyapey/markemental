@@ -4,7 +4,7 @@ import { makeTestDom, writeAll } from "./helpers";
 
 async function renderGfm(markdown: string): Promise<string> {
   const { document, target, html } = makeTestDom();
-  await writeAll(createGFMStream(target, document, {}), [markdown]);
+  await writeAll(createGFMStream({ container: target, document }), [markdown]);
   return html();
 }
 
@@ -49,7 +49,7 @@ describe("gfm strikethrough", () => {
 
   it("stays literal under CommonMark", async () => {
     const { document, target, html } = makeTestDom();
-    await writeAll(createCommonMarkStream(target, document, {}), ["~~struck~~\n"]);
+    await writeAll(createCommonMarkStream({ container: target, document }), ["~~struck~~\n"]);
     expect(html()).toBe("<p>~~struck~~</p>");
   });
 });
@@ -57,7 +57,7 @@ describe("gfm strikethrough", () => {
 describe("gfm graceful degradation", () => {
   it("renders table syntax as a literal paragraph under CommonMark", async () => {
     const { document, target, html } = makeTestDom();
-    await writeAll(createCommonMarkStream(target, document, {}), ["| a | b |\n|---|---|\n| 1 | 2 |\n"]);
+    await writeAll(createCommonMarkStream({ container: target, document }), ["| a | b |\n|---|---|\n| 1 | 2 |\n"]);
     expect(html()).toBe("<p>| a | b | |---|---| | 1 | 2 |</p>");
   });
 

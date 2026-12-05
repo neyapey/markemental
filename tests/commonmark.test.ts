@@ -4,7 +4,7 @@ import { makeTestDom, writeAll } from "./helpers";
 
 async function render(markdown: string): Promise<string> {
   const { document, target, html } = makeTestDom();
-  await writeAll(createCommonMarkStream(target, document, {}), [markdown]);
+  await writeAll(createCommonMarkStream({ container: target, document }), [markdown]);
   return html();
 }
 

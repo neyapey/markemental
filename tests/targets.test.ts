@@ -64,7 +64,7 @@ describe("DOMTarget nodes", () => {
   it("appends built subtrees to the root", async () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
-    const target = createDOMTarget(document, node);
+    const target = createDOMTarget({ document, container: node });
     const p = target.createElement("p");
     target.appendChild(p, target.createTextNode("hello "));
     const strong = target.createElement("strong");
@@ -78,7 +78,7 @@ describe("DOMTarget nodes", () => {
   it("attaches detached subtrees with children", async () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
-    const target = createDOMTarget(document, node);
+    const target = createDOMTarget({ document, container: node });
     const ul = target.createElement("ul");
     const li = target.createElement("li");
     target.appendChild(li, target.createTextNode("a"));
@@ -92,7 +92,7 @@ describe("DOMTarget nodes", () => {
   it("sets attributes at creation", async () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
-    const target = createDOMTarget(document, node);
+    const target = createDOMTarget({ document, container: node });
     const code = target.createElement("code", { class: "language-js" });
     target.appendChild(null, code);
     const anchor = target.createElement("a", { href: "https://x.y" });
@@ -106,7 +106,7 @@ describe("DOMTarget nodes", () => {
 
   it("throws when the DOM cannot set attributes", async () => {
     const { document, target: container } = makeBareDocument();
-    const target = createDOMTarget(document, container);
+    const target = createDOMTarget({ document, container: container });
     expect(() => target.createElement("a", { href: "https://x.y" })).toThrow("setAttribute");
     const plain = target.createElement("p");
     target.appendChild(null, plain);
@@ -116,7 +116,7 @@ describe("DOMTarget nodes", () => {
   it("changes attributes by replacing the node", async () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
-    const target = createDOMTarget(document, node);
+    const target = createDOMTarget({ document, container: node });
     const before = target.createElement("code", { class: "language-js" });
     target.appendChild(null, before);
     const after = target.createElement("code", { class: "language-ts" });
@@ -128,7 +128,7 @@ describe("DOMTarget nodes", () => {
   it("replaces children with setTextContent and retires their ids", async () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
-    const target = createDOMTarget(document, node);
+    const target = createDOMTarget({ document, container: node });
     const p = target.createElement("p");
     const stale = target.createTextNode("a");
     target.appendChild(p, stale);
@@ -142,7 +142,7 @@ describe("DOMTarget nodes", () => {
   it("replaces a node and retires the old id", async () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
-    const target = createDOMTarget(document, node);
+    const target = createDOMTarget({ document, container: node });
     const p = target.createElement("p");
     target.appendChild(p, target.createTextNode("a"));
     target.appendChild(null, p);
@@ -157,7 +157,7 @@ describe("DOMTarget nodes", () => {
   it("refuses to replace a detached node", async () => {
     const { document, container } = makeTestDocument();
     const { node } = container();
-    const target = createDOMTarget(document, node);
+    const target = createDOMTarget({ document, container: node });
     const first = target.createElement("p");
     const second = target.createElement("p");
     expect(() => target.replaceNode(first, second)).toThrow("detached");
@@ -167,7 +167,7 @@ describe("DOMTarget nodes", () => {
   it("removes nodes and retires their subtree", async () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
-    const target = createDOMTarget(document, node);
+    const target = createDOMTarget({ document, container: node });
     const first = target.createElement("p");
     target.appendChild(first, target.createTextNode("a"));
     target.appendChild(null, first);
@@ -183,7 +183,7 @@ describe("DOMTarget nodes", () => {
   it("moves attached nodes on append", async () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
-    const target = createDOMTarget(document, node);
+    const target = createDOMTarget({ document, container: node });
     const first = target.createElement("ul");
     target.appendChild(null, first);
     const second = target.createElement("ul");
@@ -199,7 +199,7 @@ describe("DOMTarget nodes", () => {
   it("throws for unknown ids on every method", async () => {
     const { document, container } = makeTestDocument();
     const { node } = container();
-    const target = createDOMTarget(document, node);
+    const target = createDOMTarget({ document, container: node });
     const live = target.createElement("p");
     expect(() => target.appendChild("nope", live)).toThrow("Unknown node id");
     expect(() => target.appendChild(null, "nope")).toThrow("Unknown node id");
@@ -213,7 +213,7 @@ describe("DOMTarget nodes", () => {
   it("issues unique string ids", async () => {
     const { document, container } = makeTestDocument();
     const { node } = container();
-    const target = createDOMTarget(document, node);
+    const target = createDOMTarget({ document, container: node });
     const ids = [
       target.createElement("p"),
       target.createElement("p"),
@@ -227,7 +227,7 @@ describe("DOMTarget nodes", () => {
   it("flushes synchronously", async () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
-    const target = createDOMTarget(document, node);
+    const target = createDOMTarget({ document, container: node });
     target.appendChild(null, target.createElement("hr"));
     expect(target.flush()).toBeUndefined();
     expect(html()).toContain("<hr");
@@ -239,7 +239,7 @@ describe("animated DOMTarget", () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
     const { raf, runFrames, pendingFrames } = makeTestRaf();
-    const target = createDOMTarget(document, node, { raf });
+    const target = createDOMTarget({ document, container: node, raf });
     const p = target.createElement("p");
     target.appendChild(p, target.createTextNode("a"));
     target.appendChild(null, p);
@@ -254,7 +254,7 @@ describe("animated DOMTarget", () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
     const { raf, runFrames } = makeTestRaf();
-    const target = createDOMTarget(document, node, { raf });
+    const target = createDOMTarget({ document, container: node, raf });
     const p = target.createElement("p");
     target.appendChild(null, p);
     target.setTextContent(p, "a");
@@ -270,7 +270,7 @@ describe("animated DOMTarget", () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
     const { raf, runFrames } = makeTestRaf();
-    const target = createDOMTarget(document, node, { raf });
+    const target = createDOMTarget({ document, container: node, raf });
     const p = target.createElement("p");
     target.appendChild(null, p);
     target.remove(p);
@@ -282,7 +282,7 @@ describe("animated DOMTarget", () => {
   it("throws on frames when the DOM cannot set attributes", async () => {
     const { document, target: container } = makeBareDocument();
     const { raf, runFrames } = makeTestRaf();
-    const target = createDOMTarget(document, container, { raf });
+    const target = createDOMTarget({ document, container: container, raf });
     target.createElement("a", { href: "https://x.y" });
     expect(() => runFrames()).toThrow("setAttribute");
     await target.flush();
@@ -292,7 +292,7 @@ describe("animated DOMTarget", () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
     const { raf, runFrames } = makeTestRaf();
-    const target = createDOMTarget(document, node, { raf });
+    const target = createDOMTarget({ document, container: node, raf });
     const ul = target.createElement("ul");
     target.appendChild(null, ul);
     runFrames();
@@ -308,7 +308,7 @@ describe("animated DOMTarget", () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
     const { raf, runFrames } = makeTestRaf();
-    const target = createDOMTarget(document, node, { raf });
+    const target = createDOMTarget({ document, container: node, raf });
     const attrs = { class: "a" };
     const el = target.createElement("code", attrs);
     attrs.class = "b";
@@ -322,7 +322,7 @@ describe("animated DOMTarget", () => {
     const { document, container } = makeTestDocument();
     const { node } = container();
     const { raf, runFrames } = makeTestRaf();
-    const target = createDOMTarget(document, node, { raf });
+    const target = createDOMTarget({ document, container: node, raf });
     expect(() => target.appendChild(null, "nope")).toThrow("Unknown node id");
     expect(() => target.remove("nope")).toThrow("Unknown node id");
     expect(() => target.setTextContent("nope", "x")).toThrow("Unknown node id");
@@ -338,7 +338,7 @@ describe("animated DOMTarget", () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
     const { raf, runFrames } = makeTestRaf();
-    const target = createDOMTarget(document, node, { raf });
+    const target = createDOMTarget({ document, container: node, raf });
     const div = target.createElement("div");
     const span = target.createElement("span");
     const deep = target.createTextNode("x");
@@ -357,7 +357,7 @@ describe("animated DOMTarget", () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
     const { raf, runFrames } = makeTestRaf();
-    const target = createDOMTarget(document, node, { raf });
+    const target = createDOMTarget({ document, container: node, raf });
     target.appendChild(null, target.createElement("p"));
     const flushed = target.flush();
     runFrames();
@@ -369,7 +369,7 @@ describe("animated DOMTarget", () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
     const { raf } = makeTestRaf();
-    const target = createDOMTarget(document, node, { raf });
+    const target = createDOMTarget({ document, container: node, raf });
     await target.flush();
     expect(html()).toBe("");
   });
@@ -416,14 +416,14 @@ describe("target errors", () => {
   it("throws specific errors on the sync target", async () => {
     const { document, container } = makeTestDocument();
     const { node } = container();
-    await expectErrorContract(createDOMTarget(document, node), async () => {});
+    await expectErrorContract(createDOMTarget({ document, container: node }), async () => {});
   });
 
   it("throws specific errors on the animated target", async () => {
     const { document, container } = makeTestDocument();
     const { node } = container();
     const { raf, runFrames } = makeTestRaf();
-    const target = createDOMTarget(document, node, { raf });
+    const target = createDOMTarget({ document, container: node, raf });
     await expectErrorContract(target, async () => {
       runFrames();
       await target.flush();

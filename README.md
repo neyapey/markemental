@@ -19,7 +19,8 @@ Two stream factories cover the GFM and CommonMark flavors.
 - Inlines: emphasis, strong, inline code, links, images, autolinks, escapes, hard breaks.
 - GFM extras: tables (with column alignment) and strikethrough; CommonMark has no tables, so table syntax renders as plain paragraph text.
 - Targets batch DOM writes on `requestAnimationFrame` when given a scheduler.
-- Reusable streams: retarget a live stream or swap renderer config mid-stream.
+- Reusable wiring: retarget a live stream or swap renderer config mid-stream.
+- Runtime-aware utilities: native built-ins are preferred when available (for example `Bun.escapeHTML`), with identical-output fallbacks elsewhere.
 
 ## Install
 
@@ -40,12 +41,11 @@ Render a streamed response into a live page:
 ```ts
 import { createGFMStream } from "markemental";
 
-const stream = createGFMStream(
-  document.getElementById("out")!,
+const stream = createGFMStream({
+  container: document.getElementById("out")!,
   document,
-  {},
-  { raf: requestAnimationFrame },
-);
+  raf: requestAnimationFrame,
+});
 
 const writer = stream.getWriter();
 for await (const chunk of streamResponse()) {
@@ -58,7 +58,7 @@ writer.releaseLock();
 Or pipe a byte stream straight in (decode it to text first — the stream consumes unicode strings):
 
 ```ts
-await textStream.pipeTo(createGFMStream(target, document, {}));
+await textStream.pipeTo(createGFMStream({ container: target, document }));
 ```
 
 Render on the server with linkedom:
@@ -69,7 +69,7 @@ import { createGFMStream } from "markemental";
 
 const { document } = parseHTML("<div></div>");
 const target = document.querySelector("div")!;
-const stream = createGFMStream(target, document, {});
+const stream = createGFMStream({ container: target, document });
 
 const writer = stream.getWriter();
 await writer.write("# Hello\n\nWorld\n");
@@ -87,6 +87,34 @@ Pick a stream by flavor:
 
 The trailing partial block is held back until more input completes it or the stream closes. Tables commit once the delimiter row arrives and lists commit per item, so large blocks render progressively. Writes after close reject with the platform's native error. See the TSDoc on each factory for details.
 
+## Architecture
+
+Three main contracts:
+
+- `HTMLTarget` — high-level write-only destination. Methods deal in opaque node ids, never actual objects: create, attach, overwrite, and delete only.
+- `MarkdownStream` — a `WritableStream<string>` that splits chunks into lines and feeds them to the renderer it owns. One stream renders one document.
+- `MarkdownRenderer` — one implementation per flavor. Owns its target (swappable, so one renderer renders into many targets) and its parse state.
+
+Construction is split by role: `new` for stateful identity objects (`MarkdownStream`, `GFMRenderer`, `CommonMarkRenderer`), factory functions for implementation selection and one-call wiring (`createDOMTarget` picks the sync or frame-batched target; `createGFMStream` / `createCommonMarkStream` wire target + renderer + stream). There is no general stream factory — compose it yourself:
+
+```ts
+import { GFMRenderer, MarkdownStream, createDOMTarget } from "markemental";
+
+const target = createDOMTarget({ document, container: document.getElementById("out")! });
+const stream = new MarkdownStream(new GFMRenderer(target));
+```
+
+Everything is single-document: a closed stream is terminal by platform design, and mutating one throws. Render the next document with new instances all the way down — benchmarking showed reuse buys nothing over fresh construction, so keep it simple:
+
+```ts
+const target = createDOMTarget({ document, container });
+const stream = new MarkdownStream(new GFMRenderer(target));
+```
+
+Retargeting mid-stream moves only newly opened blocks: already open lists and tables drain into the previous target, the only split that keeps document structure intact.
+
+Sanitization belongs to the renderer: targets create exactly what they are told to and never filter.
+
 ## Custom renderers and targets
 
 Renderers consume lines and build output through a write-only `HTMLTarget`; they never touch the DOM. Every creation call returns an opaque node id, and a `null` parent addresses the top level:
@@ -97,16 +125,16 @@ target.appendChild(paragraph, target.createTextNode("hello"));
 target.appendChild(null, paragraph);
 ```
 
-Implement `MarkdownRenderer<YourConfig>` to bring your own flavor or wrap a third-party parser, and compose it with any target through `createMarkdownStream`:
+Implement `MarkdownRenderer<YourConfig>` to bring your own flavor or wrap a third-party parser, and compose it with any target through `MarkdownStream`:
 
 ```ts
-import { createDOMTarget, createMarkdownStream } from "markemental";
+import { MarkdownStream, createDOMTarget } from "markemental";
 
-const target = createDOMTarget(document, document.getElementById("out")!);
-const stream = createMarkdownStream(new MyRenderer(target, {}), target);
+const target = createDOMTarget({ document, container: document.getElementById("out")! });
+const stream = new MarkdownStream(new MyRenderer(target));
 ```
 
-A custom renderer owns its constructor and parse state, and implements `writeLine`, `flush`, `setTarget`, and `setConfig`. Attributes are fixed when an element is created — pass them to `createElement` and replace the node to change them. A custom target implements the same `HTMLTarget` interface as the DOM targets: `createElement`, `createTextNode`, `appendChild`, `replaceNode`, `remove`, `setTextContent`, and `flush`. Targets report misuse through dedicated errors (`UnknownNodeError`, `DetachedNodeError`, `HierarchyError`) so renderers can handle them. Sanitization is up to the renderer: the target creates exactly what it is told to. See the TSDoc on `createMarkdownStream`, `MarkdownRenderer`, and `HTMLTarget` for details.
+A custom renderer owns its constructor and parse state, and implements `target` / `config` getters plus `writeLine`, `flush`, `setTarget`, and `setConfig`. Attributes are fixed when an element is created — pass them to `createElement` and replace the node to change them. A custom target implements the same `HTMLTarget` interface as the DOM targets: `createElement`, `createTextNode`, `appendChild`, `replaceNode`, `remove`, `setTextContent`, and `flush`. Targets report misuse through dedicated errors (`UnknownNodeError`, `DetachedNodeError`, `HierarchyError`) so renderers can handle them. Sanitization is up to the renderer: the target creates exactly what it is told to. Targets that serialize to strings can use the exported `escapeHTML` helper, which prefers `Bun.escapeHTML` when available. See the TSDoc on `MarkdownStream`, `MarkdownRenderer`, and `HTMLTarget` for details.
 
 ## MVP limitations
 
@@ -115,7 +143,8 @@ Single-line list items with basic indented nesting, single-paragraph quotes, and
 ## Roadmap
 
 - [x] Github repo and npm package
-- [ ] (in progress) project architecture and MVP
+- [x] project architecture
+- [ ] (in progress) MVP
 - [ ] Full CommonMark implementation
 - [ ] Full GFM implementation
 - [ ] Integrated sanitizer

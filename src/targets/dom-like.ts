@@ -1,10 +1,12 @@
 /**
- * Minimal subset of the DOM `Node` interface that markemental needs.
+ * Minimal subset of the DOM `Node` interface that the DOM targets need.
  *
  * @remarks
- * These interfaces describe DOMs provided from outside the library: a real
+ * These interfaces belong to the built-in DOM targets, not to the main
+ * contracts: they describe DOMs provided from outside the library — a real
  * browser document, or a lightweight server-side implementation (for
- * example linkedom). Both satisfy this interface.
+ * example linkedom). Both satisfy this interface. Custom `HTMLTarget`
+ * implementations never touch these types.
  *
  * @public
  */

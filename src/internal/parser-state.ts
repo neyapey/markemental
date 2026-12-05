@@ -1,4 +1,3 @@
-import { Block } from "../core/models/block";
 import {
   fenceCloses,
   hasOpenFence,
@@ -12,27 +11,7 @@ import {
   splitBlocks,
   type ListItemMatch,
 } from "./parser/blocks";
-
-/**
- * Structural piece of a document emitted as lines are parsed.
- *
- * @remarks
- * Whole leaf blocks (headings, paragraphs, fences, quotes, rules) arrive as
- * single `block` fragments once complete. Lists stream: an opening fragment
- * commits the container, one fragment per item follows, and a closing
- * fragment ends it. Tables stream the same way (head, rows, end), but only
- * {@link GFMState} emits those; {@link CommonMarkState} never does.
- *
- * @internal
- */
-export type ParseFragment =
-  | { kind: "block"; block: Block }
-  | { kind: "listStart"; ordered: boolean }
-  | { kind: "listItem"; text: string }
-  | { kind: "listEnd" }
-  | { kind: "tableHead"; headLine: string; delimLine: string }
-  | { kind: "tableRow"; line: string }
-  | { kind: "tableEnd" };
+import type { ParseFragment } from "./fragments";
 
 interface OpenFence {
   marker: string;
@@ -47,19 +26,20 @@ interface ListFrame {
 }
 
 /**
- * Incremental line-driven parser for CommonMark structure.
+ * Shared incremental line-driven parser for block structure.
  *
  * @remarks
- * Internal helper owned by a renderer. Lines arrive one at a time: leaf
- * blocks buffer until a new block starts or the stream flushes (preserving
- * trailing holdback), and lists commit one fragment per item with an indent
- * stack for nesting. Tables are not recognized here, so table-looking lines
- * stay plain paragraph text; {@link GFMState} extends this class with table
- * support and nothing else.
+ * Internal base owned by the flavor states below. Lines arrive one at a
+ * time: leaf blocks buffer until a new block starts or the stream flushes
+ * (preserving trailing holdback), and lists commit one fragment per item
+ * with an indent stack for nesting. Neither flavor extends the other;
+ * both extend this base, and GFM adds tables through the
+ * {@link BlockParserState._classifyPipe | _classifyPipe} hook and nothing
+ * else.
  *
  * @internal
  */
-export class CommonMarkState {
+export class BlockParserState {
   protected _pending: string[] = [];
   private _fence: OpenFence | null = null;
   private _quote: string[] | null = null;
@@ -260,16 +240,27 @@ export class CommonMarkState {
 }
 
 /**
+ * Incremental line-driven parser for CommonMark structure.
+ *
+ * @remarks
+ * The base behavior unchanged: tables are not recognized, so table-looking
+ * lines stay plain paragraph text.
+ *
+ * @internal
+ */
+export class CommonMarkState extends BlockParserState {}
+
+/**
  * Incremental line-driven parser for GFM structure.
  *
  * @remarks
- * Extends {@link CommonMarkState} with tables and nothing else: a table
+ * Extends {@link BlockParserState} with tables and nothing else: a table
  * commits at the delimiter row and streams one fragment per row. All leaf
  * and list parsing is inherited unchanged.
  *
  * @internal
  */
-export class GFMState extends CommonMarkState {
+export class GFMState extends BlockParserState {
   private _tableOpen = false;
   private _candidate: string | null = null;
 
