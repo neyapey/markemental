@@ -74,6 +74,31 @@ export class HierarchyError extends Error {
 }
 
 /**
+ * An element was created with attributes, but the underlying DOM does not
+ * implement `setAttribute`. Carries the tag and the rejected attribute
+ * names.
+ *
+ * @public
+ */
+export class UnsupportedAttributesError extends Error {
+  /** Tag the attributes were requested on. */
+  readonly tag: string;
+  /** Names of the rejected attributes. */
+  readonly attributes: string[];
+
+  /**
+   * @param tag - Tag the attributes were requested on.
+   * @param attrs - Rejected attributes.
+   */
+  constructor(tag: string, attrs: Record<string, string>) {
+    super("Cannot set attributes: this DOM does not implement setAttribute");
+    this.name = "UnsupportedAttributesError";
+    this.tag = tag;
+    this.attributes = Object.keys(attrs);
+  }
+}
+
+/**
  * Write-only destination for rendered output.
  *
  * @remarks
@@ -90,9 +115,11 @@ export interface HTMLTarget {
    *
    * @param tag - Lowercase tag name (for example `"p"`).
    * @param attrs - Attributes to set. Fixed at creation: replace the node
-   * to change them. Targets whose DOM cannot set attributes throw when
-   * this is non-empty.
+   * to change them.
    * @returns Id addressing the new node.
+   * @throws {@link UnsupportedAttributesError} when attrs is non-empty
+   * and the DOM cannot set attributes: synchronously, or when the frame
+   * runs for batched targets.
    */
   createElement(tag: string, attrs?: Record<string, string>): NodeId;
   /**

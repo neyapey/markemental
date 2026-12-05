@@ -63,9 +63,12 @@ offending ids:
 | Any call with an id the target never minted or already retired | `UnknownNodeError` |
 | `replaceNode` on a node that was never attached | `DetachedNodeError` |
 | Attaching a node inside its own descendant | `HierarchyError` |
+| `createElement` with attributes on a DOM without `setAttribute` | `UnsupportedAttributesError` |
+| `setTarget`/`setConfig` on a closed or aborted stream | `ClosedStreamError` |
 
 Replacing a node with itself is a no-op when attached, and still a
-detached-node error when not.
+detached-node error when not. The attributes error throws synchronously
+for sync targets and when the frame runs for batched targets.
 
 ## Renderers
 

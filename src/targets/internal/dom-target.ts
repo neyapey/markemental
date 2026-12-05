@@ -5,17 +5,23 @@ import {
   HTMLTarget,
   NodeId,
   UnknownNodeError,
+  UnsupportedAttributesError,
 } from "../../api/target";
 
 /**
  * Throw when attributes were requested but the DOM cannot set them.
  *
+ * @param tag - Tag the attributes were requested on.
  * @param node - Freshly created node.
  * @param attrs - Requested attributes.
  */
-function assertAttributesSupported(node: DOMNodeLike, attrs: Record<string, string>): void {
+function assertAttributesSupported(
+  tag: string,
+  node: DOMNodeLike,
+  attrs: Record<string, string>,
+): void {
   if (Object.keys(attrs).length > 0 && typeof node.setAttribute !== "function") {
-    throw new Error("Cannot set attributes: this DOM does not implement setAttribute");
+    throw new UnsupportedAttributesError(tag, attrs);
   }
 }
 
@@ -61,7 +67,7 @@ export class DOMTarget implements HTMLTarget {
    */
   createElement(tag: string, attrs: Record<string, string> = {}): NodeId {
     const node = this._doc.createElement(tag);
-    assertAttributesSupported(node, attrs);
+    assertAttributesSupported(tag, node, attrs);
     for (const [name, value] of Object.entries(attrs)) node.setAttribute?.(name, value);
     return this._store(node, undefined);
   }

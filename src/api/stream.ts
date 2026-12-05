@@ -2,6 +2,26 @@ import { HTMLTarget } from "./target";
 import { MarkdownRenderer } from "./renderer";
 
 /**
+ * `setTarget` or `setConfig` was called on a closed or aborted stream.
+ * Carries the rejected action.
+ *
+ * @public
+ */
+export class ClosedStreamError extends Error {
+  /** Action that was rejected. */
+  readonly action: "setTarget" | "setConfig";
+
+  /**
+   * @param action - Action that was rejected.
+   */
+  constructor(action: "setTarget" | "setConfig") {
+    super(`Cannot ${action} on a closed MarkdownStream`);
+    this.name = "ClosedStreamError";
+    this.action = action;
+  }
+}
+
+/**
  * Incremental markdown stream: a `WritableStream` of markdown text.
  *
  * @remarks
@@ -84,8 +104,9 @@ export class MarkdownStream<Config> extends WritableStream<string> {
    * Reuse this stream for another target: subsequent commits go there.
    *
    * @param target - Target receiving future output.
-   * @throws When the stream is closed or aborted: mutating a dead stream
-   * would silently act on a renderer the caller has likely moved on from.
+   * @throws {@link ClosedStreamError} when the stream is closed or
+   * aborted: mutating a dead stream would silently act on a renderer the
+   * caller has likely moved on from.
    */
   setTarget(target: HTMLTarget): void {
     this._assertOpen("setTarget");
@@ -96,16 +117,16 @@ export class MarkdownStream<Config> extends WritableStream<string> {
    * Update the renderer config on the fly. Applies to subsequent commits.
    *
    * @param config - Next config.
-   * @throws When the stream is closed or aborted.
+   * @throws {@link ClosedStreamError} when the stream is closed or aborted.
    */
   setConfig(config: Config): void {
     this._assertOpen("setConfig");
     this._renderer.setConfig(config);
   }
 
-  private _assertOpen(action: string): void {
+  private _assertOpen(action: "setTarget" | "setConfig"): void {
     if (this._settled) {
-      throw new Error(`Cannot ${action} on a closed MarkdownStream`);
+      throw new ClosedStreamError(action);
     }
   }
 }

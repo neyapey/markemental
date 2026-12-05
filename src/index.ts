@@ -15,9 +15,14 @@
 // Main contracts: the write-only target, the line-consuming renderer,
 // and the stream that feeds it.
 export type { HTMLTarget, NodeId } from "./api/target";
-export { DetachedNodeError, HierarchyError, UnknownNodeError } from "./api/target";
+export {
+  DetachedNodeError,
+  HierarchyError,
+  UnknownNodeError,
+  UnsupportedAttributesError,
+} from "./api/target";
 export type { MarkdownRenderer } from "./api/renderer";
-export { MarkdownStream } from "./api/stream";
+export { ClosedStreamError, MarkdownStream } from "./api/stream";
 
 // Built-in targets: a DOM-target factory plus the DOM-shim types the
 // caller needs to provide a compatible DOM.

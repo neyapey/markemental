@@ -3,6 +3,7 @@ import {
   DetachedNodeError,
   HierarchyError,
   UnknownNodeError,
+  UnsupportedAttributesError,
   createDOMTarget,
   type DOMDocumentLike,
   type DOMNodeLike,
@@ -107,7 +108,10 @@ describe("DOMTarget nodes", () => {
   it("throws when the DOM cannot set attributes", async () => {
     const { document, target: container } = makeBareDocument();
     const target = createDOMTarget({ document, container: container });
-    expect(() => target.createElement("a", { href: "https://x.y" })).toThrow("setAttribute");
+    const error = catchSync(() => target.createElement("a", { href: "https://x.y" }));
+    expect(error).toBeInstanceOf(UnsupportedAttributesError);
+    expect((error as UnsupportedAttributesError).tag).toBe("a");
+    expect((error as UnsupportedAttributesError).attributes).toEqual(["href"]);
     const plain = target.createElement("p");
     target.appendChild(null, plain);
     await target.flush();
@@ -284,7 +288,7 @@ describe("animated DOMTarget", () => {
     const { raf, runFrames } = makeTestRaf();
     const target = createDOMTarget({ document, container: container, raf });
     target.createElement("a", { href: "https://x.y" });
-    expect(() => runFrames()).toThrow("setAttribute");
+    expect(catchSync(() => runFrames())).toBeInstanceOf(UnsupportedAttributesError);
     await target.flush();
   });
 

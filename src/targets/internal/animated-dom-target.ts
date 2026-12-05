@@ -5,17 +5,23 @@ import {
   HTMLTarget,
   NodeId,
   UnknownNodeError,
+  UnsupportedAttributesError,
 } from "../../api/target";
 
 /**
  * Throw when attributes were requested but the DOM cannot set them.
  *
+ * @param tag - Tag the attributes were requested on.
  * @param node - Freshly created node.
  * @param attrs - Requested attributes.
  */
-function assertAttributesSupported(node: DOMNodeLike, attrs: Record<string, string>): void {
+function assertAttributesSupported(
+  tag: string,
+  node: DOMNodeLike,
+  attrs: Record<string, string>,
+): void {
   if (Object.keys(attrs).length > 0 && typeof node.setAttribute !== "function") {
-    throw new Error("Cannot set attributes: this DOM does not implement setAttribute");
+    throw new UnsupportedAttributesError(tag, attrs);
   }
 }
 
@@ -69,7 +75,7 @@ export class AnimatedDOMTarget implements HTMLTarget {
     const snap = { ...attrs };
     this._enqueue(() => {
       const node = this._doc.createElement(tag);
-      assertAttributesSupported(node, snap);
+      assertAttributesSupported(tag, node, snap);
       for (const [name, value] of Object.entries(snap)) node.setAttribute?.(name, value);
       this._nodes.set(id, node);
     });
