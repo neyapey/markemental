@@ -4,24 +4,10 @@ import { HTMLTarget } from "./target";
  * Incremental markdown renderer: consumes lines, updates a target.
  *
  * @remarks
- * A renderer owns its target and its parse state, and writes finished
- * output to the target as input completes. `Config` is the renderer's own
- * config type (for example `GFMRendererConfig`); there is no shared base.
- * The target is swappable, so one renderer instance may render into many
- * targets over its lifetime.
- *
  * Implement this interface to plug in your own renderer, hand-written or a
  * third-party adapter. The constructor is yours; hand the instance to
- * {@link MarkdownStream}, which feeds it lines. Renderers are
- * single-document: construct a new renderer per document rather than
- * reusing one. {@link MarkdownRenderer.setTarget | setTarget} moves a
- * live render to another target mid-stream; it does not restart the
- * document.
- *
- * Sanitization is the renderer's job: the target creates exactly the tags
- * and attributes it is told to, so a renderer that passes untrusted input
- * through (raw HTML, link targets) must filter it before calling the
- * target.
+ * {@link MarkdownStream}, which feeds it lines. Consult the full
+ * documentation for more details.
  *
  * @public
  */

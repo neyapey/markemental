@@ -2,10 +2,8 @@
  * Opaque handle for a node held by a target.
  *
  * @remarks
- * Minted by creation calls; never construct one by hand. Valid for
- * detached nodes too, so renderers may build a subtree detached and
- * attach it afterwards. Replacing or removing a node retires its id —
- * and the ids of its subtree — and reusing a retired id throws.
+ * Minted by creation calls; never construct one by hand. Consult the
+ * full documentation for more details.
  *
  * @public
  */
@@ -80,21 +78,9 @@ export class HierarchyError extends Error {
  *
  * @remarks
  * An HTML-like target: renderers build nodes through these methods without
- * ever touching a DOM. Nodes start detached; appending attaches them, and
- * a `null` parent addresses the top level. The target returns opaque ids
- * and owns the id-to-node mapping (in memory, or however it likes); it
- * cannot be queried.
- *
- * Attributes are set once at creation so remote targets never need
- * mutation calls; replace the node to change them. Implementations must
- * behave like the DOM for the operations below: appending an attached
- * node moves it, and unknown ids throw. Custom targets (collectors,
- * serializers, remote renderers) implement this same interface.
- *
- * The target never sanitizes: it creates exactly the tags and attributes
- * it is told to. Sanitization is the renderer's job — a renderer that
- * passes untrusted input through (raw HTML, link targets) must filter it
- * before calling the target.
+ * ever touching a DOM. Custom targets (collectors, serializers, remote
+ * renderers) implement this same interface. Consult the full
+ * documentation for more details.
  *
  * @public
  */

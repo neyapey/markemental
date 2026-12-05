@@ -49,12 +49,8 @@ export function getRuntime(): RuntimeKind {
  * Escape text for insertion into HTML.
  *
  * @remarks
- * Delegates to `Bun.escapeHTML` when it is available, and otherwise uses
- * a bundled fallback with identical output: exactly `&`, `<`, `>`, `"`,
- * and `'` are escaped (to `&amp;`, `&lt;`, `&gt;`, `&quot;`, and `&#x27;`),
- * so serialized output never depends on which runtime produced it.
  * Handy for custom `HTMLTarget` implementations that serialize collected
- * nodes to strings.
+ * nodes to strings. Consult the full documentation for more details.
  *
  * @param text - Raw text to escape.
  * @returns The escaped text.

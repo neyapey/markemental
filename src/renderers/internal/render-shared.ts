@@ -18,11 +18,8 @@ interface OpenListFrame {
  *
  * @remarks
  * Internal helper owned by a renderer. Both flavors use it; the `gfm`
- * flag only switches inline parsing inside items.
- *
- * Each frame binds the target that was current when its list opened, so
- * a mid-stream retarget drains open lists into the old target instead of
- * crashing on unknown ids; only newly opened lists bind the new target.
+ * flag only switches inline parsing inside items. See SPEC.md § Renderers
+ * for the target-binding rules.
  *
  * @internal
  */

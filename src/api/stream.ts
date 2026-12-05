@@ -7,18 +7,8 @@ import { MarkdownRenderer } from "./renderer";
  * @remarks
  * Write unicode string chunks in any sizes; the stream splits them into
  * lines itself and feeds them to its renderer one at a time, and complete
- * blocks render to the target as they arrive. Closing the stream renders
- * the trailing remainder. Writes after close reject with the platform's
- * native closed-stream error, and non-string chunks reject with a
- * `TypeError`. Aborting discards the buffered remainder without rendering
- * it.
- *
- * The renderer owns its target and parse state; the stream only owns the
- * line buffer. A stream renders a single document — `WritableStream`
- * semantics make a closed stream unusable — so render the next document
- * with new instances all the way down: a new target, renderer, and
- * stream. Calling `setTarget` or `setConfig` on a closed or aborted
- * stream throws instead of silently touching the old renderer.
+ * blocks render to the target as they arrive. Consult the full
+ * documentation for more details.
  *
  * Pass a built-in renderer (`GFMRenderer`, `CommonMarkRenderer`) or your
  * own `MarkdownRenderer` implementation, already pointed at a DOM target

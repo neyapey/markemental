@@ -12,12 +12,10 @@ import type { CommonMarkRendererConfig } from "./commonmark";
  *
  * @remarks
  * Supports CommonMark blocks and inlines plus GFM tables and strikethrough.
- * Tables commit at the delimiter row and stream one row at a time; column
- * widths come from the header row, short rows are padded, and extra cells
- * on wide rows are kept as unaligned cells.
  *
  * Standalone: shares internal helpers with `CommonMarkRenderer`, but
- * extends nothing flavor-specific.
+ * extends nothing flavor-specific. Consult the full documentation for
+ * more details.
  *
  * @public
  */

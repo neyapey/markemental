@@ -29,13 +29,8 @@ interface ListFrame {
  * Shared incremental line-driven parser for block structure.
  *
  * @remarks
- * Internal base owned by the flavor states below. Lines arrive one at a
- * time: leaf blocks buffer until a new block starts or the stream flushes
- * (preserving trailing holdback), and lists commit one fragment per item
- * with an indent stack for nesting. Neither flavor extends the other;
- * both extend this base, and GFM adds tables through the
- * {@link BlockParserState._classifyPipe | _classifyPipe} hook and nothing
- * else.
+ * Internal base owned by the flavor states below. See SPEC.md
+ * § Incremental parsing for buffering, holdback, and fragment rules.
  *
  * @internal
  */

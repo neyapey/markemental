@@ -30,12 +30,8 @@ interface GraphEntry {
  * Target that batches node updates on animation frames.
  *
  * @remarks
- * Wraps an externally provided container node from a real DOM. Uses the
- * injected frame scheduler so streamed output lands once per frame instead
- * of once per write. Ids are minted synchronously and unknown ids throw
- * synchronously; updates apply in call order when the frame runs.
- *
- * Internal implementation behind `createDOMTarget`.
+ * Internal implementation behind `createDOMTarget`. See SPEC.md § DOM
+ * targets for the batching rules.
  *
  * @internal
  */
