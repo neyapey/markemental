@@ -1,5 +1,5 @@
-import { MarkdownStream } from "../api/markdown-stream";
-import { DOMDocumentLike, DOMNodeLike, RAF } from "../targets/dom-like";
+import { MarkdownStream } from "../api/stream";
+import { DOMDocumentLike, DOMNodeLike, RAF } from "../targets/dom-shim";
 import { CommonMarkRenderer, CommonMarkRendererConfig } from "../renderers/commonmark";
 import { createDOMTarget } from "../targets/create-dom-target";
 

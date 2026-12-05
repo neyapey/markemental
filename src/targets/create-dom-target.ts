@@ -1,7 +1,7 @@
-import { HTMLTarget } from "../api/html-target";
-import { DOMDocumentLike, DOMNodeLike, RAF } from "./dom-like";
-import { AnimatedDOMTarget } from "./animated-dom-target";
-import { DOMTarget } from "./dom-target";
+import { HTMLTarget } from "../api/target";
+import { DOMDocumentLike, DOMNodeLike, RAF } from "./dom-shim";
+import { AnimatedDOMTarget } from "./internal/animated-dom-target";
+import { DOMTarget } from "./internal/dom-target";
 
 /**
  * Options for {@link createDOMTarget}.

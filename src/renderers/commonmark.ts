@@ -1,8 +1,8 @@
-import { HTMLTarget } from "../api/html-target";
-import { MarkdownRenderer } from "../api/markdown-renderer";
-import type { ParseFragment } from "../internal/fragments";
-import { CommonMarkState } from "../internal/parser-state";
-import { ListStack, renderLeafBlock } from "../internal/render-shared";
+import { HTMLTarget } from "../api/target";
+import { MarkdownRenderer } from "../api/renderer";
+import type { ParseFragment } from "./internal/fragments";
+import { CommonMarkState } from "./internal/parser-state";
+import { ListStack, renderLeafBlock } from "./internal/render-shared";
 
 /**
  * Renderer for CommonMark.

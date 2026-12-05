@@ -1,4 +1,4 @@
-import { HTMLTarget, NodeId } from "../api/html-target";
+import { HTMLTarget, NodeId } from "../../api/target";
 import { Block } from "./block";
 import { appendInline, splitHardBreak } from "./parser/inline";
 

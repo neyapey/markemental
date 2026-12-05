@@ -1,4 +1,4 @@
-import { HTMLTarget } from "./html-target";
+import { HTMLTarget } from "./target";
 
 /**
  * Incremental markdown renderer: consumes lines, updates a target.

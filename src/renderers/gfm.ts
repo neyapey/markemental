@@ -1,10 +1,10 @@
-import { HTMLTarget, NodeId } from "../api/html-target";
-import { MarkdownRenderer } from "../api/markdown-renderer";
-import type { ParseFragment } from "../internal/fragments";
-import { GFMState } from "../internal/parser-state";
-import { appendInline } from "../internal/parser/inline";
-import { parseTableAlignment, splitTableRow, type TableAlignment } from "../internal/parser/blocks";
-import { ListStack, renderLeafBlock } from "../internal/render-shared";
+import { HTMLTarget, NodeId } from "../api/target";
+import { MarkdownRenderer } from "../api/renderer";
+import type { ParseFragment } from "./internal/fragments";
+import { GFMState } from "./internal/parser-state";
+import { appendInline } from "./internal/parser/inline";
+import { parseTableAlignment, splitTableRow, type TableAlignment } from "./internal/parser/blocks";
+import { ListStack, renderLeafBlock } from "./internal/render-shared";
 import type { CommonMarkRendererConfig } from "./commonmark";
 
 /**

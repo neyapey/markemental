@@ -1,5 +1,5 @@
-import { HTMLTarget } from "./html-target";
-import { MarkdownRenderer } from "./markdown-renderer";
+import { HTMLTarget } from "./target";
+import { MarkdownRenderer } from "./renderer";
 
 /**
  * Incremental markdown stream: a `WritableStream` of markdown text.

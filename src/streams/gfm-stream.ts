@@ -1,5 +1,5 @@
-import { MarkdownStream } from "../api/markdown-stream";
-import { DOMDocumentLike, DOMNodeLike, RAF } from "../targets/dom-like";
+import { MarkdownStream } from "../api/stream";
+import { DOMDocumentLike, DOMNodeLike, RAF } from "../targets/dom-shim";
 import { GFMRenderer, GFMRendererConfig } from "../renderers/gfm";
 import { createDOMTarget } from "../targets/create-dom-target";
 

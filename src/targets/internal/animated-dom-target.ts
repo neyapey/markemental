@@ -1,11 +1,11 @@
-import { DOMDocumentLike, DOMNodeLike, RAF } from "./dom-like";
+import { DOMDocumentLike, DOMNodeLike, RAF } from "../dom-shim";
 import {
   DetachedNodeError,
   HierarchyError,
   HTMLTarget,
   NodeId,
   UnknownNodeError,
-} from "../api/html-target";
+} from "../../api/target";
 
 /**
  * Throw when attributes were requested but the DOM cannot set them.
