@@ -1,34 +1,10 @@
 import { DOMDocumentLike, DOMNodeLike, RAF } from "../dom-shim";
-import {
-  DetachedNodeError,
-  HierarchyError,
-  HTMLTarget,
-  NodeId,
-  UnknownNodeError,
-  UnsupportedAttributesError,
-} from "../../api/target";
-
-/**
- * Throw when attributes were requested but the DOM cannot set them.
- *
- * @param tag - Tag the attributes were requested on.
- * @param node - Freshly created node.
- * @param attrs - Requested attributes.
- */
-function assertAttributesSupported(
-  tag: string,
-  node: DOMNodeLike,
-  attrs: Record<string, string>,
-): void {
-  if (Object.keys(attrs).length > 0 && typeof node.setAttribute !== "function") {
-    throw new UnsupportedAttributesError(tag, attrs);
-  }
-}
+import { HTMLTarget, NodeId, UnknownNodeError, UnsupportedAttributesError } from "../../api/target";
 
 /** Sync id graph: validated at call time so renderer bugs throw loudly. */
 interface GraphEntry {
-  /** Parent id, `null` for the container, `undefined` while detached. */
-  parent: NodeId | null | undefined;
+  /** Parent id, or `null` for the container. Every node is attached. */
+  parent: NodeId | null;
   children: Set<NodeId>;
 }
 
@@ -36,8 +12,9 @@ interface GraphEntry {
  * Target that batches node updates on animation frames.
  *
  * @remarks
- * Internal implementation behind `createDOMTarget`. See SPEC.md § DOM
- * targets for the batching rules.
+ * Internal implementation behind `createDOMTarget`. Ids mint and validate
+ * synchronously while DOM writes apply in call order when the frame runs,
+ * so renderers can use fresh ids as parents immediately.
  *
  * @internal
  */
@@ -45,6 +22,7 @@ export class AnimatedDOMTarget implements HTMLTarget {
   private _container: DOMNodeLike;
   private _doc: DOMDocumentLike;
   private _raf: RAF;
+  private _attrsOK: boolean;
   private _graph = new Map<NodeId, GraphEntry>();
   private _nodes = new Map<NodeId, DOMNodeLike>();
   private _nextId = 0;
@@ -61,82 +39,161 @@ export class AnimatedDOMTarget implements HTMLTarget {
     this._container = targetNode;
     this._doc = document;
     this._raf = raf;
+    // Probe once: attribute support is a property of the DOM, so misuse
+    // throws at call time instead of when the frame runs.
+    this._attrsOK = typeof document.createElement("div").setAttribute === "function";
   }
 
   /**
-   * Queue an element creation for the next frame.
-   *
-   * @param tag - Lowercase tag name.
-   * @param attrs - Attributes to set.
-   * @returns Id addressing the new node.
-   */
-  createElement(tag: string, attrs: Record<string, string> = {}): NodeId {
-    const id = this._mint();
-    const snap = { ...attrs };
-    this._enqueue(() => {
-      const node = this._doc.createElement(tag);
-      assertAttributesSupported(tag, node, snap);
-      for (const [name, value] of Object.entries(snap)) node.setAttribute?.(name, value);
-      this._nodes.set(id, node);
-    });
-    return id;
-  }
-
-  /**
-   * Queue a text node creation for the next frame.
-   *
-   * @param text - Text content.
-   * @returns Id addressing the new node.
-   */
-  createTextNode(text: string): NodeId {
-    const id = this._mint();
-    this._enqueue(() => {
-      this._nodes.set(id, this._doc.createTextNode(text));
-    });
-    return id;
-  }
-
-  /**
-   * Queue an append for the next frame.
+   * Queue an element with one text child for the next frame.
    *
    * @param parent - Receiving node, or `null` for the top level.
-   * @param child - Node to append.
+   * @param tag - Lowercase tag name.
+   * @param text - Initial text content. Empty creates no child node.
+   * @param attrs - Attributes to set.
+   * @returns Id addressing the new element.
    */
-  appendChild(parent: NodeId | null, child: NodeId): void {
+  append(parent: NodeId | null, tag: string, text: string, attrs: Record<string, string> = {}): NodeId {
     if (parent !== null) this._mustGraph(parent);
-    this._mustGraph(child);
-    this._assertAcyclic(child, parent);
-    this._reparentGraph(child, parent);
+    this._assertAttrs(tag, attrs);
+    const id = this._mint(parent);
+    const snap = { ...attrs };
     this._enqueue(() => {
-      const attachTo = parent === null ? this._container : this._mustNode(parent);
-      attachTo.appendChild(this._mustNode(child));
+      const node = this._makeElement(tag, snap);
+      if (text !== "") node.appendChild(this._doc.createTextNode(text));
+      this._attach(parent, id, node);
     });
+    return id;
   }
 
   /**
-   * Queue a replacement for the next frame, retiring the old id.
+   * Queue a bare element for the next frame.
    *
-   * @param oldId - Attached node to replace.
-   * @param newId - Replacement node.
+   * @param parent - Receiving node, or `null` for the top level.
+   * @param tag - Lowercase tag name.
+   * @param attrs - Attributes to set.
+   * @returns Id addressing the new element.
    */
-  replaceNode(oldId: NodeId, newId: NodeId): void {
-    const old = this._mustGraph(oldId);
-    this._mustGraph(newId);
-    if (old.parent === undefined) throw new DetachedNodeError(oldId);
-    if (oldId === newId) return;
-    this._assertAcyclic(newId, old.parent);
-    const parent = old.parent;
-    this._reparentGraph(newId, parent);
-    const doomed = this._retireGraph(oldId);
+  appendEmpty(parent: NodeId | null, tag: string, attrs: Record<string, string> = {}): NodeId {
+    if (parent !== null) this._mustGraph(parent);
+    this._assertAttrs(tag, attrs);
+    const id = this._mint(parent);
+    const snap = { ...attrs };
     this._enqueue(() => {
-      const attachTo = parent === null ? this._container : this._mustNode(parent);
-      attachTo.replaceChild(this._mustNode(newId), this._mustNode(oldId));
-      for (const id of doomed) this._nodes.delete(id);
+      this._attach(parent, id, this._makeElement(tag, snap));
     });
+    return id;
   }
 
   /**
-   * Queue a removal for the next frame, retiring the id.
+   * Queue a text node for the next frame.
+   *
+   * @param parent - Receiving node, or `null` for the top level.
+   * @param text - Text content.
+   * @returns Id addressing the new text node.
+   */
+  appendText(parent: NodeId | null, text: string): NodeId {
+    if (parent !== null) this._mustGraph(parent);
+    const id = this._mint(parent);
+    this._enqueue(() => {
+      this._attach(parent, id, this._doc.createTextNode(text));
+    });
+    return id;
+  }
+
+  /**
+   * Queue an element with one text child, first among its siblings.
+   *
+   * @param parent - Receiving node. Never `null`.
+   * @param tag - Lowercase tag name.
+   * @param text - Initial text content. Empty creates no child node.
+   * @param attrs - Attributes to set.
+   * @returns Id addressing the new element.
+   */
+  prepend(parent: NodeId, tag: string, text: string, attrs: Record<string, string> = {}): NodeId {
+    this._mustPrependParent(parent);
+    this._assertAttrs(tag, attrs);
+    const id = this._mint(parent);
+    const snap = { ...attrs };
+    this._enqueue(() => {
+      const node = this._makeElement(tag, snap);
+      if (text !== "") node.appendChild(this._doc.createTextNode(text));
+      this._insertFirst(parent, id, node);
+    });
+    return id;
+  }
+
+  /**
+   * Queue a bare element, first among its siblings.
+   *
+   * @param parent - Receiving node. Never `null`.
+   * @param tag - Lowercase tag name.
+   * @param attrs - Attributes to set.
+   * @returns Id addressing the new element.
+   */
+  prependEmpty(parent: NodeId, tag: string, attrs: Record<string, string> = {}): NodeId {
+    this._mustPrependParent(parent);
+    this._assertAttrs(tag, attrs);
+    const id = this._mint(parent);
+    const snap = { ...attrs };
+    this._enqueue(() => {
+      this._insertFirst(parent, id, this._makeElement(tag, snap));
+    });
+    return id;
+  }
+
+  /**
+   * Queue a replacement carrying one text child, retiring the old id.
+   *
+   * @param oldId - Node to replace.
+   * @param tag - Lowercase tag name for the replacement.
+   * @param text - Initial text content. Empty creates no child node.
+   * @param attrs - Attributes to set on the replacement.
+   * @returns Id addressing the replacement element.
+   */
+  replace(oldId: NodeId, tag: string, text: string, attrs: Record<string, string> = {}): NodeId {
+    const parent = this._mustGraph(oldId).parent;
+    this._assertAttrs(tag, attrs);
+    const id = this._mint(parent);
+    const doomed = this._retireGraph(oldId);
+    const snap = { ...attrs };
+    this._enqueue(() => {
+      const node = this._makeElement(tag, snap);
+      if (text !== "") node.appendChild(this._doc.createTextNode(text));
+      const attachTo = parent === null ? this._container : this._mustNode(parent);
+      attachTo.replaceChild(node, this._mustNode(oldId));
+      this._nodes.set(id, node);
+      for (const stale of doomed) this._nodes.delete(stale);
+    });
+    return id;
+  }
+
+  /**
+   * Queue a bare replacement, retiring the old id.
+   *
+   * @param oldId - Node to replace.
+   * @param tag - Lowercase tag name for the replacement.
+   * @param attrs - Attributes to set on the replacement.
+   * @returns Id addressing the replacement element.
+   */
+  replaceWithEmpty(oldId: NodeId, tag: string, attrs: Record<string, string> = {}): NodeId {
+    const parent = this._mustGraph(oldId).parent;
+    this._assertAttrs(tag, attrs);
+    const id = this._mint(parent);
+    const doomed = this._retireGraph(oldId);
+    const snap = { ...attrs };
+    this._enqueue(() => {
+      const node = this._makeElement(tag, snap);
+      const attachTo = parent === null ? this._container : this._mustNode(parent);
+      attachTo.replaceChild(node, this._mustNode(oldId));
+      this._nodes.set(id, node);
+      for (const stale of doomed) this._nodes.delete(stale);
+    });
+    return id;
+  }
+
+  /**
+   * Queue a removal for the next frame, retiring the id and its subtree.
    *
    * @param id - Node to remove.
    */
@@ -144,28 +201,22 @@ export class AnimatedDOMTarget implements HTMLTarget {
     const parent = this._mustGraph(id).parent;
     const doomed = this._retireGraph(id);
     this._enqueue(() => {
-      if (parent !== undefined) {
-        const attachTo = parent === null ? this._container : this._mustNode(parent);
-        attachTo.removeChild(this._mustNode(id));
-      }
+      const attachTo = parent === null ? this._container : this._mustNode(parent);
+      attachTo.removeChild(this._mustNode(id));
       for (const stale of doomed) this._nodes.delete(stale);
     });
   }
 
   /**
-   * Queue a text replacement for the next frame.
+   * Run a function as one batch. Frames already coalesce everything queued
+   * between them, and a synchronous function cannot straddle a frame, so
+   * this runs the function directly.
    *
-   * @param node - Node to update.
-   * @param text - Replacement text.
+   * @param fn - Work to run batched.
+   * @returns Whatever `fn` returns.
    */
-  setTextContent(node: NodeId, text: string): void {
-    const entry = this._mustGraph(node);
-    const doomed: NodeId[] = [];
-    for (const child of [...entry.children]) doomed.push(...this._retireGraph(child));
-    this._enqueue(() => {
-      this._mustNode(node).textContent = text;
-      for (const stale of doomed) this._nodes.delete(stale);
-    });
+  batch<T>(fn: () => T): T {
+    return fn();
   }
 
   /**
@@ -186,9 +237,9 @@ export class AnimatedDOMTarget implements HTMLTarget {
       this._scheduled = true;
       this._raf(() => {
         this._scheduled = false;
-        const batch = this._queue;
+        const batchOps = this._queue;
         this._queue = [];
-        for (const queued of batch) queued();
+        for (const queued of batchOps) queued();
         const resolvers = this._flushResolvers;
         this._flushResolvers = [];
         for (const resolve of resolvers) resolve();
@@ -196,10 +247,36 @@ export class AnimatedDOMTarget implements HTMLTarget {
     }
   }
 
-  private _mint(): NodeId {
+  private _assertAttrs(tag: string, attrs: Record<string, string>): void {
+    if (Object.keys(attrs).length > 0 && !this._attrsOK) {
+      throw new UnsupportedAttributesError(tag, attrs);
+    }
+  }
+
+  private _makeElement(tag: string, attrs: Record<string, string>): DOMNodeLike {
+    const node = this._doc.createElement(tag);
+    for (const [name, value] of Object.entries(attrs)) node.setAttribute?.(name, value);
+    return node;
+  }
+
+  private _attach(parent: NodeId | null, id: NodeId, node: DOMNodeLike): void {
+    const attachTo = parent === null ? this._container : this._mustNode(parent);
+    attachTo.appendChild(node);
+    this._nodes.set(id, node);
+  }
+
+  private _insertFirst(parent: NodeId, id: NodeId, node: DOMNodeLike): void {
+    const el = this._mustNode(parent);
+    const kids = el.childNodes;
+    el.insertBefore(node, kids.length > 0 ? kids[0] : null);
+    this._nodes.set(id, node);
+  }
+
+  private _mint(parent: NodeId | null): NodeId {
     this._nextId += 1;
     const id = `n${this._nextId}`;
-    this._graph.set(id, { parent: undefined, children: new Set() });
+    this._graph.set(id, { parent, children: new Set() });
+    if (parent !== null) this._graph.get(parent)?.children.add(id);
     return id;
   }
 
@@ -209,13 +286,9 @@ export class AnimatedDOMTarget implements HTMLTarget {
     return entry;
   }
 
-  private _assertAcyclic(child: NodeId, parent: NodeId | null): void {
-    if (parent === null) return;
-    let at: NodeId | null | undefined = parent;
-    while (at !== null && at !== undefined) {
-      if (at === child) throw new HierarchyError(child, parent);
-      at = this._graph.get(at)?.parent;
-    }
+  private _mustPrependParent(parent: NodeId): void {
+    if ((parent as NodeId | null) === null) throw new TypeError("Cannot prepend to the top level: pass a node id");
+    this._mustGraph(parent);
   }
 
   private _mustNode(id: NodeId): DOMNodeLike {
@@ -224,18 +297,9 @@ export class AnimatedDOMTarget implements HTMLTarget {
     return node;
   }
 
-  private _reparentGraph(child: NodeId, parent: NodeId | null): void {
-    const entry = this._graph.get(child) as GraphEntry;
-    if (entry.parent !== undefined && entry.parent !== null) {
-      this._graph.get(entry.parent)?.children.delete(child);
-    }
-    entry.parent = parent;
-    if (parent !== null) this._graph.get(parent)?.children.add(child);
-  }
-
   private _retireGraph(id: NodeId): NodeId[] {
     const entry = this._graph.get(id);
-    if (entry !== undefined && entry.parent !== undefined && entry.parent !== null) {
+    if (entry !== undefined && entry.parent !== null) {
       this._graph.get(entry.parent)?.children.delete(id);
     }
     const doomed: NodeId[] = [];

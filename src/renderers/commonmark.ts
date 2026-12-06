@@ -59,7 +59,7 @@ export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererCo
    * @param line - Next source line, without its line break.
    */
   writeLine(line: string): void {
-    this._state.addLine(line);
+    this._target.batch(() => this._state.addLine(line));
   }
 
   /**
@@ -68,7 +68,7 @@ export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererCo
    * @returns A promise that resolves once all output has landed in the target.
    */
   async flush(): Promise<void> {
-    this._state.flush();
+    this._target.batch(() => this._state.flush());
     await this._target.flush();
   }
 

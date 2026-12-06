@@ -59,7 +59,7 @@ function findEmphasisClose(text: string, from: number, token: EmphasisToken): nu
 
 /** Append a text node to the parent unless the run is empty. */
 function appendText(target: HTMLTarget, parentId: NodeId, text: string): void {
-  if (text !== "") target.appendChild(parentId, target.createTextNode(text));
+  if (text !== "") target.appendText(parentId, text);
 }
 
 /**
@@ -90,9 +90,7 @@ export function appendInline(target: HTMLTarget, parentId: NodeId, text: string,
       const close = text.indexOf(run[0], i + run[0].length);
       if (close !== -1) {
         flushLiteral();
-        const code = target.createElement("code");
-        appendText(target, code, text.slice(i + run[0].length, close));
-        target.appendChild(parentId, code);
+        target.append(parentId, "code", text.slice(i + run[0].length, close));
         i = close + run[0].length;
         continue;
       }
@@ -104,8 +102,7 @@ export function appendInline(target: HTMLTarget, parentId: NodeId, text: string,
       const link = tryParseLink(text, i + 1);
       if (link && link.href !== "") {
         flushLiteral();
-        const img = target.createElement("img", { src: link.href, alt: link.label });
-        target.appendChild(parentId, img);
+        target.appendEmpty(parentId, "img", { src: link.href, alt: link.label });
         i = link.end;
         continue;
       }
@@ -114,9 +111,8 @@ export function appendInline(target: HTMLTarget, parentId: NodeId, text: string,
       const link = tryParseLink(text, i);
       if (link) {
         flushLiteral();
-        const anchor = target.createElement("a", { href: link.href });
+        const anchor = target.appendEmpty(parentId, "a", { href: link.href });
         appendInline(target, anchor, link.label, gfm);
-        target.appendChild(parentId, anchor);
         i = link.end;
         continue;
       }
@@ -131,9 +127,7 @@ export function appendInline(target: HTMLTarget, parentId: NodeId, text: string,
       if (end !== -1 && AUTOLINK_RE.test(text.slice(i + 1, end))) {
         flushLiteral();
         const href = text.slice(i + 1, end);
-        const anchor = target.createElement("a", { href });
-        appendText(target, anchor, href);
-        target.appendChild(parentId, anchor);
+        target.append(parentId, "a", href, { href });
         i = end + 1;
         continue;
       }
@@ -146,9 +140,8 @@ export function appendInline(target: HTMLTarget, parentId: NodeId, text: string,
       const close = findEmphasisClose(text, i + token.marker.length, token);
       if (close !== -1 && close > i + token.marker.length) {
         flushLiteral();
-        const el = target.createElement(token.tag);
+        const el = target.appendEmpty(parentId, token.tag);
         appendInline(target, el, text.slice(i + token.marker.length, close), gfm);
-        target.appendChild(parentId, el);
         i = close + token.marker.length;
         continue;
       }

@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  DetachedNodeError,
-  HierarchyError,
   MarkdownStream,
   UnknownNodeError,
   createDOMTarget,
@@ -37,10 +35,9 @@ class LineParagraphRenderer implements MarkdownRenderer<LinePrefixConfig> {
 
   writeLine(line: string): void {
     if (line.trim() === "") return;
-    const paragraph = this._target.createElement("p", { class: "line" });
-    const text = this._target.createTextNode(`${this._config.prefix ?? ""}${line}`);
-    this._target.appendChild(paragraph, text);
-    this._target.appendChild(null, paragraph);
+    this._target.batch(() => {
+      this._target.append(null, "p", `${this._config.prefix ?? ""}${line}`, { class: "line" });
+    });
   }
 
   async flush(): Promise<void> {
@@ -94,90 +91,99 @@ class CollectingTarget implements HTMLTarget {
     return node;
   }
 
-  private _assertAcyclic(child: NodeId, parent: NodeId | null): void {
-    if (parent === null) return;
-    let at: NodeId | null | undefined = parent;
-    while (at !== null && at !== undefined) {
-      if (at === child) throw new HierarchyError(child, parent);
-      at = this._parents.get(at);
-    }
+  private _birth(parent: NodeId | null, node: CollectedNode): NodeId {
+    if (parent !== null) this._must(parent);
+    const id = this._mint();
+    this._nodes.set(id, node);
+    this._parents.set(id, parent);
+    if (parent === null) this._roots.push(id);
+    else (this._nodes.get(parent) as CollectedNode).children.push(id);
+    return id;
   }
 
   private _retire(id: NodeId): void {
     const node = this._nodes.get(id);
     if (node === undefined) return;
-    for (const child of node.children) this._retire(child);
+    for (const child of [...node.children]) this._retire(child);
+    const parent = this._parents.get(id);
+    if (parent !== null && parent !== undefined) {
+      const siblings = (this._nodes.get(parent) as CollectedNode).children;
+      siblings.splice(siblings.indexOf(id), 1);
+    } else {
+      this._roots.splice(this._roots.indexOf(id), 1);
+    }
     this._nodes.delete(id);
     this._parents.delete(id);
-    this._roots = this._roots.filter((root) => root !== id);
   }
 
-  createElement(tag: string, attrs: Record<string, string> = {}): NodeId {
+  append(parent: NodeId | null, tag: string, text: string, attrs: Record<string, string> = {}): NodeId {
+    const id = this._birth(parent, { tag, text: "", attrs: Object.entries(attrs), children: [] });
+    if (text !== "") {
+      const tid = this._mint();
+      this._nodes.set(tid, { tag: null, text, attrs: [], children: [] });
+      this._parents.set(tid, id);
+      (this._nodes.get(id) as CollectedNode).children.push(tid);
+    }
+    return id;
+  }
+
+  appendEmpty(parent: NodeId | null, tag: string, attrs: Record<string, string> = {}): NodeId {
+    return this._birth(parent, { tag, text: "", attrs: Object.entries(attrs), children: [] });
+  }
+
+  appendText(parent: NodeId | null, text: string): NodeId {
+    return this._birth(parent, { tag: null, text, attrs: [], children: [] });
+  }
+
+  prepend(parent: NodeId, tag: string, text: string, attrs: Record<string, string> = {}): NodeId {
+    if ((parent as NodeId | null) === null) throw new TypeError("Cannot prepend to the top level");
+    const id = this._birth(parent, { tag, text: "", attrs: Object.entries(attrs), children: [] });
+    const siblings = (this._nodes.get(parent) as CollectedNode).children;
+    siblings.splice(siblings.indexOf(id), 1);
+    siblings.unshift(id);
+    if (text !== "") this.appendText(id, text);
+    return id;
+  }
+
+  prependEmpty(parent: NodeId, tag: string, attrs: Record<string, string> = {}): NodeId {
+    if ((parent as NodeId | null) === null) throw new TypeError("Cannot prepend to the top level");
+    const id = this._birth(parent, { tag, text: "", attrs: Object.entries(attrs), children: [] });
+    const siblings = (this._nodes.get(parent) as CollectedNode).children;
+    siblings.splice(siblings.indexOf(id), 1);
+    siblings.unshift(id);
+    return id;
+  }
+
+  replace(oldId: NodeId, tag: string, text: string, attrs: Record<string, string> = {}): NodeId {
+    const id = this.replaceWithEmpty(oldId, tag, attrs);
+    if (text !== "") this.appendText(id, text);
+    return id;
+  }
+
+  replaceWithEmpty(oldId: NodeId, tag: string, attrs: Record<string, string> = {}): NodeId {
+    this._must(oldId);
+    const parent = this._parents.get(oldId) as NodeId | null;
+    const siblings = parent === null ? this._roots : (this._nodes.get(parent) as CollectedNode).children;
+    const at = siblings.indexOf(oldId);
+    this._retire(oldId);
     const id = this._mint();
     this._nodes.set(id, { tag, text: "", attrs: Object.entries(attrs), children: [] });
+    this._parents.set(id, parent);
+    siblings.splice(at, 0, id);
     return id;
-  }
-
-  createTextNode(text: string): NodeId {
-    const id = this._mint();
-    this._nodes.set(id, { tag: null, text, attrs: [], children: [] });
-    return id;
-  }
-
-  appendChild(parent: NodeId | null, child: NodeId): void {
-    if (parent !== null) this._must(parent);
-    this._must(child);
-    this._assertAcyclic(child, parent);
-    this._detach(child);
-    if (parent === null) this._roots.push(child);
-    else (this._nodes.get(parent) as CollectedNode).children.push(child);
-    this._parents.set(child, parent);
-  }
-
-  replaceNode(oldId: NodeId, newId: NodeId): void {
-    this._must(oldId);
-    this._must(newId);
-    const parent = this._parents.get(oldId);
-    if (parent === undefined) throw new DetachedNodeError(oldId);
-    if (oldId === newId) return;
-    this._assertAcyclic(newId, parent);
-    this._detach(newId);
-    const siblings = parent === null ? this._roots : (this._nodes.get(parent) as CollectedNode).children;
-    siblings[siblings.indexOf(oldId)] = newId;
-    this._parents.set(newId, parent);
-    this._retire(oldId);
   }
 
   remove(id: NodeId): void {
     this._must(id);
-    this._detach(id);
     this._retire(id);
   }
 
-  setTextContent(node: NodeId, text: string): void {
-    const target = this._must(node);
-    for (const child of target.children) this._retire(child);
-    target.children = [];
-    if (target.tag === null) target.text = text;
-    else {
-      const id = this._mint();
-      this._nodes.set(id, { tag: null, text, attrs: [], children: [] });
-      target.children.push(id);
-      this._parents.set(id, node);
-    }
+  batch<T>(fn: () => T): T {
+    return fn();
   }
 
   flush(): Promise<void> {
     return Promise.resolve();
-  }
-
-  private _detach(id: NodeId): void {
-    const parent = this._parents.get(id);
-    if (parent === undefined) return;
-    const siblings = parent === null ? this._roots : (this._nodes.get(parent) as CollectedNode).children;
-    const at = siblings.indexOf(id);
-    if (at !== -1) siblings.splice(at, 1);
-    this._parents.delete(id);
   }
 }
 

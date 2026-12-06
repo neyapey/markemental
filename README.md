@@ -91,7 +91,7 @@ The trailing partial block is held back until more input completes it or the str
 
 Three main contracts:
 
-- `HTMLTarget` — high-level write-only destination. Methods deal in opaque node ids, never actual objects: create, attach, overwrite, and delete only.
+- `HTMLTarget` — high-level write-only destination. Methods deal in opaque node ids, never actual objects: each call takes a parent and commits immediately — append, prepend, replace, remove — with batching and flush around them.
 - `MarkdownStream` — a `WritableStream<string>` that splits chunks into lines and feeds them to the renderer it owns. One stream renders one document.
 - `MarkdownRenderer` — one implementation per flavor. Owns its target (swappable, so one renderer renders into many targets) and its parse state.
 
@@ -117,13 +117,16 @@ Sanitization belongs to the renderer: targets create exactly what they are told 
 
 ## Custom renderers and targets
 
-Renderers consume lines and build output through a write-only `HTMLTarget`; they never touch the DOM. Every creation call returns an opaque node id, and a `null` parent addresses the top level:
+Renderers consume lines and build output through a write-only `HTMLTarget`; they never touch the DOM. Every call takes a parent and commits immediately, returning an opaque node id, and a `null` parent addresses the top level:
 
 ```ts
-const paragraph = target.createElement("p");
-target.appendChild(paragraph, target.createTextNode("hello"));
-target.appendChild(null, paragraph);
+const paragraph = target.appendEmpty(null, "p");
+target.appendText(paragraph, "hello");
+// …or the twin, when the text is known up front:
+target.append(null, "p", "hello");
 ```
+
+Wrap each block's calls in `target.batch` so coalescing targets emit them as one unit, and use the exported `appendMany` helper for runs of same-tag siblings.
 
 Implement `MarkdownRenderer<YourConfig>` to bring your own flavor or wrap a third-party parser, and compose it with any target through `MarkdownStream`:
 
@@ -134,7 +137,7 @@ const target = createDOMTarget({ document, container: document.getElementById("o
 const stream = new MarkdownStream(new MyRenderer(target));
 ```
 
-A custom renderer owns its constructor and parse state, and implements `target` / `config` getters plus `writeLine`, `flush`, `setTarget`, and `setConfig`. Attributes are fixed when an element is created — pass them to `createElement` and replace the node to change them. A custom target implements the same `HTMLTarget` interface as the DOM targets: `createElement`, `createTextNode`, `appendChild`, `replaceNode`, `remove`, `setTextContent`, and `flush`. Targets report misuse through dedicated errors (`UnknownNodeError`, `DetachedNodeError`, `HierarchyError`, `UnsupportedAttributesError`) so renderers can handle them. Sanitization is up to the renderer: the target creates exactly what it is told to. Targets that serialize to strings can use the exported `escapeHTML` helper, which prefers `Bun.escapeHTML` when available. See the TSDoc on `MarkdownStream`, `MarkdownRenderer`, and `HTMLTarget` for details.
+A custom renderer owns its constructor and parse state, and implements `target` / `config` getters plus `writeLine`, `flush`, `setTarget`, and `setConfig`. Attributes are fixed when an element is created — pass them to the creation call and replace the node to change them. A custom target implements the same `HTMLTarget` interface as the DOM targets: `append`, `appendEmpty`, `appendText`, `prepend`, `prependEmpty`, `replace`, `replaceWithEmpty`, `remove`, `batch`, and `flush`. Targets report misuse through dedicated errors (`UnknownNodeError`, `UnsupportedAttributesError`) so renderers can handle them. Sanitization is up to the renderer: the target creates exactly what it is told to. Targets that serialize to strings can use the exported `escapeHTML` helper, which prefers `Bun.escapeHTML` when available. See the TSDoc on `MarkdownStream`, `MarkdownRenderer`, and `HTMLTarget` for details.
 
 ## MVP limitations
 

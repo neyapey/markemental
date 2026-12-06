@@ -30,50 +30,6 @@ export class UnknownNodeError extends Error {
 }
 
 /**
- * A replace targeted a node that was never attached. Carries the
- * detached id.
- *
- * @public
- */
-export class DetachedNodeError extends Error {
-  /** The detached id. */
-  readonly nodeId: string;
-
-  /**
-   * @param nodeId - The detached id.
-   */
-  constructor(nodeId: string) {
-    super(`Cannot replace detached node: ${nodeId}`);
-    this.name = "DetachedNodeError";
-    this.nodeId = nodeId;
-  }
-}
-
-/**
- * An attach would have built a cycle: the node is an ancestor of the
- * parent. Carries both ids.
- *
- * @public
- */
-export class HierarchyError extends Error {
-  /** The node being attached. */
-  readonly nodeId: string;
-  /** The parent it was attached to. */
-  readonly parentId: string;
-
-  /**
-   * @param nodeId - The node being attached.
-   * @param parentId - The parent it was attached to.
-   */
-  constructor(nodeId: string, parentId: string) {
-    super(`Cannot attach node ${nodeId} inside its own descendant ${parentId}`);
-    this.name = "HierarchyError";
-    this.nodeId = nodeId;
-    this.parentId = parentId;
-  }
-}
-
-/**
  * An element was created with attributes, but the underlying DOM does not
  * implement `setAttribute`. Carries the tag and the rejected attribute
  * names.
@@ -102,71 +58,137 @@ export class UnsupportedAttributesError extends Error {
  * Write-only destination for rendered output.
  *
  * @remarks
- * An HTML-like target: renderers build nodes through these methods without
+ * An HTML-like target: renderers commit nodes through these methods without
  * ever touching a DOM. Custom targets (collectors, serializers, remote
- * renderers) implement this same interface. Consult the full
- * documentation for more details.
+ * renderers) implement this same interface. Every call commits immediately:
+ * nodes are created already attached under a parent, and a `null` parent
+ * addresses the top level. There are no detached nodes, no moves, and no
+ * attribute updates — pass attributes at creation and replace the node to
+ * change them. Consult the full documentation for more details.
  *
  * @public
  */
 export interface HTMLTarget {
   /**
-   * Create a detached element node with attributes.
-   *
-   * @param tag - Lowercase tag name (for example `"p"`).
-   * @param attrs - Attributes to set. Fixed at creation: replace the node
-   * to change them.
-   * @returns Id addressing the new node.
-   * @throws {@link UnsupportedAttributesError} when attrs is non-empty
-   * and the DOM cannot set attributes: synchronously, or when the frame
-   * runs for batched targets.
-   */
-  createElement(tag: string, attrs?: Record<string, string>): NodeId;
-  /**
-   * Create a detached text node.
-   *
-   * @param text - Text content.
-   * @returns Id addressing the new node.
-   */
-  createTextNode(text: string): NodeId;
-  /**
-   * Append a child to a parent, or to the top level for a `null` parent.
-   * Appending an attached node moves it.
+   * Append an element with one text child, as the last child of its parent.
+   * Observably identical to a bare append plus a text append, in one call.
+   * An empty text creates no child node.
    *
    * @param parent - Receiving node, or `null` for the top level.
-   * @param child - Node to append.
-   * @throws {@link UnknownNodeError} for unknown ids.
-   * @throws {@link HierarchyError} when the child is an ancestor of the parent.
+   * @param tag - Lowercase tag name (for example `"p"`).
+   * @param text - Initial text content.
+   * @param attrs - Attributes to set. Fixed at creation: replace the node
+   * to change them.
+   * @returns Id addressing the new element. The text child's id, if any, is
+   * internal and never exposed.
+   * @throws {@link UnknownNodeError} for an unknown parent id.
+   * @throws {@link UnsupportedAttributesError} when attrs is non-empty
+   * and the DOM cannot set attributes.
    */
-  appendChild(parent: NodeId | null, child: NodeId): void;
+  append(parent: NodeId | null, tag: string, text: string, attrs?: Record<string, string>): NodeId;
   /**
-   * Replace an attached node with another node, which takes its position.
-   * The old id is retired. Replacing a detached node throws; replacing a
-   * node with itself is a no-op.
+   * Append a bare element with no children, as the last child of its parent.
+   * The renderer appends children afterwards.
    *
-   * @param oldId - Attached node to replace.
-   * @param newId - Replacement node.
-   * @throws {@link UnknownNodeError} for unknown ids.
-   * @throws {@link DetachedNodeError} when the old node was never attached.
-   * @throws {@link HierarchyError} when the new node is an ancestor of the position.
+   * @param parent - Receiving node, or `null` for the top level.
+   * @param tag - Lowercase tag name (for example `"ul"`).
+   * @param attrs - Attributes to set. Fixed at creation: replace the node
+   * to change them.
+   * @returns Id addressing the new element.
+   * @throws {@link UnknownNodeError} for an unknown parent id.
+   * @throws {@link UnsupportedAttributesError} when attrs is non-empty
+   * and the DOM cannot set attributes.
    */
-  replaceNode(oldId: NodeId, newId: NodeId): void;
+  appendEmpty(parent: NodeId | null, tag: string, attrs?: Record<string, string>): NodeId;
   /**
-   * Detach a node and retire its id.
+   * Append one text run, as the last child of its parent.
+   *
+   * @param parent - Receiving node, or `null` for the top level.
+   * @param text - Text content.
+   * @returns Id addressing the new text node.
+   * @throws {@link UnknownNodeError} for an unknown parent id.
+   */
+  appendText(parent: NodeId | null, text: string): NodeId;
+  /**
+   * Prepend an element with one text child, as the first child of its parent.
+   * Exists for prepend-decorations, which must land before content the
+   * renderer appends later.
+   *
+   * @param parent - Receiving node. Never `null`: top-level order is
+   * append-only.
+   * @param tag - Lowercase tag name (for example `"img"`).
+   * @param text - Initial text content. An empty text creates no child node.
+   * @param attrs - Attributes to set. Fixed at creation: replace the node
+   * to change them.
+   * @returns Id addressing the new element.
+   * @throws {TypeError} when parent is `null`.
+   * @throws {@link UnknownNodeError} for an unknown parent id.
+   * @throws {@link UnsupportedAttributesError} when attrs is non-empty
+   * and the DOM cannot set attributes.
+   */
+  prepend(parent: NodeId, tag: string, text: string, attrs?: Record<string, string>): NodeId;
+  /**
+   * Prepend a bare element with no children, as the first child of its parent.
+   *
+   * @param parent - Receiving node. Never `null`: top-level order is
+   * append-only.
+   * @param tag - Lowercase tag name (for example `"img"`).
+   * @param attrs - Attributes to set. Fixed at creation: replace the node
+   * to change them.
+   * @returns Id addressing the new element.
+   * @throws {TypeError} when parent is `null`.
+   * @throws {@link UnknownNodeError} for an unknown parent id.
+   * @throws {@link UnsupportedAttributesError} when attrs is non-empty
+   * and the DOM cannot set attributes.
+   */
+  prependEmpty(parent: NodeId, tag: string, attrs?: Record<string, string>): NodeId;
+  /**
+   * Replace a node with an element carrying one text child, preserving its
+   * position. The old id and its subtree are retired; the renderer re-appends
+   * any further children from its own state.
+   *
+   * @param oldId - Node to replace.
+   * @param tag - Lowercase tag name for the replacement.
+   * @param text - Initial text content. An empty text creates no child node.
+   * @param attrs - Attributes to set on the replacement.
+   * @returns Id addressing the replacement element.
+   * @throws {@link UnknownNodeError} for an unknown id.
+   * @throws {@link UnsupportedAttributesError} when attrs is non-empty
+   * and the DOM cannot set attributes.
+   */
+  replace(oldId: NodeId, tag: string, text: string, attrs?: Record<string, string>): NodeId;
+  /**
+   * Replace a node with a bare element, preserving its position. The old id
+   * and its subtree are retired; the renderer re-appends children from its
+   * own state.
+   *
+   * @param oldId - Node to replace.
+   * @param tag - Lowercase tag name for the replacement.
+   * @param attrs - Attributes to set on the replacement.
+   * @returns Id addressing the replacement element.
+   * @throws {@link UnknownNodeError} for an unknown id.
+   * @throws {@link UnsupportedAttributesError} when attrs is non-empty
+   * and the DOM cannot set attributes.
+   */
+  replaceWithEmpty(oldId: NodeId, tag: string, attrs?: Record<string, string>): NodeId;
+  /**
+   * Detach a node and retire its id and its subtree. Lets a renderer retract
+   * a speculatively committed block.
    *
    * @param id - Node to remove.
-   * @throws {@link UnknownNodeError} for unknown ids.
+   * @throws {@link UnknownNodeError} for an unknown id.
    */
   remove(id: NodeId): void;
   /**
-   * Replace a node's children with a single text run, retiring the
-   * children's ids. On a text node, replaces its content.
+   * Run a function as one batch: a grouping hint, not a landing guarantee.
+   * Nested batches merge into the outermost; an empty batch is a no-op.
+   * Exceptions propagate after the batch closes; asynchronous functions are
+   * not awaited, so only their synchronous prefix runs inside the batch.
    *
-   * @param node - Node to update.
-   * @param text - Replacement text.
-   * @throws {@link UnknownNodeError} for unknown ids.
+   * @param fn - Work to run batched. Must be synchronous.
+   * @returns Whatever `fn` returns.
    */
-  setTextContent(node: NodeId, text: string): void;
+  batch<T>(fn: () => T): T;
   /**
    * Wait for all committed updates to land.
    *

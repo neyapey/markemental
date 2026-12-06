@@ -15,12 +15,7 @@
 // Main contracts: the write-only target, the line-consuming renderer,
 // and the stream that feeds it.
 export type { HTMLTarget, NodeId } from "./api/target";
-export {
-  DetachedNodeError,
-  HierarchyError,
-  UnknownNodeError,
-  UnsupportedAttributesError,
-} from "./api/target";
+export { UnknownNodeError, UnsupportedAttributesError } from "./api/target";
 export type { MarkdownRenderer } from "./api/renderer";
 export { ClosedStreamError, MarkdownStream } from "./api/stream";
 
@@ -28,6 +23,7 @@ export { ClosedStreamError, MarkdownStream } from "./api/stream";
 // caller needs to provide a compatible DOM.
 export type { DOMDocumentLike, DOMNodeLike, RAF } from "./targets/dom-shim";
 export { createDOMTarget, type DOMTargetOptions } from "./targets/create-dom-target";
+export { appendMany } from "./targets/helpers";
 
 // Built-in renderers, one per flavor.
 export { GFMRenderer, type GFMRendererConfig } from "./renderers/gfm";

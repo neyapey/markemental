@@ -56,8 +56,7 @@ export class ListStack {
     const top = this._open[this._open.length - 1];
     const scope = top?.scope ?? this._target;
     const parent = top?.currentItem ?? null;
-    const list = scope.createElement(ordered ? "ol" : "ul");
-    scope.appendChild(parent, list);
+    const list = scope.appendEmpty(parent, ordered ? "ol" : "ul");
     this._open.push({ scope, id: list, currentItem: null });
   }
 
@@ -68,9 +67,8 @@ export class ListStack {
    */
   addItem(text: string): void {
     const top = this._open[this._open.length - 1] as OpenListFrame;
-    const item = top.scope.createElement("li");
+    const item = top.scope.appendEmpty(top.id, "li");
     appendInline(top.scope, item, text, this._gfm);
-    top.scope.appendChild(top.id, item);
     top.currentItem = item;
   }
 
@@ -94,39 +92,34 @@ export class ListStack {
 export function renderLeafBlock(target: HTMLTarget, block: Block, gfm: boolean): void {
   switch (block.kind) {
     case "heading": {
-      const heading = target.createElement(`h${block.level ?? 1}`);
+      const heading = target.appendEmpty(null, `h${block.level ?? 1}`);
       appendJoinedLines(target, heading, block.lines, gfm);
-      target.appendChild(null, heading);
       break;
     }
     case "paragraph": {
-      const paragraph = target.createElement("p");
+      const paragraph = target.appendEmpty(null, "p");
       appendParagraphLines(target, paragraph, block.lines, gfm);
-      target.appendChild(null, paragraph);
       break;
     }
     case "fence": {
-      const pre = target.createElement("pre");
-      const code = target.createElement(
+      const pre = target.appendEmpty(null, "pre");
+      const text = block.lines.join("\n");
+      target.append(
+        pre,
         "code",
+        text === "" ? "" : `${text}\n`,
         block.language === undefined ? {} : { class: `language-${block.language}` },
       );
-      const text = block.lines.join("\n");
-      target.appendChild(code, target.createTextNode(text === "" ? "" : `${text}\n`));
-      target.appendChild(pre, code);
-      target.appendChild(null, pre);
       break;
     }
     case "quote": {
-      const quote = target.createElement("blockquote");
-      const body = target.createElement("p");
+      const quote = target.appendEmpty(null, "blockquote");
+      const body = target.appendEmpty(quote, "p");
       appendJoinedLines(target, body, block.lines, gfm);
-      target.appendChild(quote, body);
-      target.appendChild(null, quote);
       break;
     }
     case "rule":
-      target.appendChild(null, target.createElement("hr"));
+      target.appendEmpty(null, "hr");
       break;
   }
 }
@@ -151,8 +144,8 @@ export function appendParagraphLines(
     const { text, hardBreak } = splitHardBreak(line);
     appendInline(target, parentId, text, gfm);
     if (at < lines.length - 1) {
-      if (hardBreak) target.appendChild(parentId, target.createElement("br"));
-      else target.appendChild(parentId, target.createTextNode(" "));
+      if (hardBreak) target.appendEmpty(parentId, "br");
+      else target.appendText(parentId, " ");
     }
   });
 }
@@ -164,7 +157,7 @@ function appendJoinedLines(
   gfm: boolean,
 ): void {
   lines.forEach((line, at) => {
-    if (at > 0) target.appendChild(parentId, target.createTextNode(" "));
+    if (at > 0) target.appendText(parentId, " ");
     appendInline(target, parentId, line, gfm);
   });
 }

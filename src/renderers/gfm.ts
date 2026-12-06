@@ -63,7 +63,7 @@ export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
    * @param line - Next source line, without its line break.
    */
   writeLine(line: string): void {
-    this._state.addLine(line);
+    this._target.batch(() => this._state.addLine(line));
   }
 
   /**
@@ -72,7 +72,7 @@ export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
    * @returns A promise that resolves once all output has landed in the target.
    */
   async flush(): Promise<void> {
-    this._state.flush();
+    this._target.batch(() => this._state.flush());
     await this._target.flush();
   }
 
@@ -135,20 +135,15 @@ export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
     const header = splitTableRow(headLine);
     const aligns = splitTableRow(delimLine).map(parseTableAlignment);
     const width = header.length;
-    const table = scope.createElement("table");
-    const head = scope.createElement("thead");
-    const headRow = scope.createElement("tr");
+    const table = scope.appendEmpty(null, "table");
+    const head = scope.appendEmpty(table, "thead");
+    const headRow = scope.appendEmpty(head, "tr");
     for (let col = 0; col < width; col++) {
       const align = aligns[col] ?? null;
-      const cell = scope.createElement("th", align === null ? {} : { align });
+      const cell = scope.appendEmpty(headRow, "th", align === null ? {} : { align });
       appendInline(scope, cell, header[col] ?? "", true);
-      scope.appendChild(headRow, cell);
     }
-    scope.appendChild(head, headRow);
-    scope.appendChild(table, head);
-    const body = scope.createElement("tbody");
-    scope.appendChild(table, body);
-    scope.appendChild(null, table);
+    const body = scope.appendEmpty(table, "tbody");
     this._table = { scope, body, aligns, width };
   }
 
@@ -162,19 +157,16 @@ export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
     if (table === null) return;
     const scope = table.scope;
     const cells = splitTableRow(line);
-    const row = scope.createElement("tr");
+    const row = scope.appendEmpty(table.body, "tr");
     for (let col = 0; col < table.width; col++) {
       const align = table.aligns[col] ?? null;
-      const cell = scope.createElement("td", align === null ? {} : { align });
+      const cell = scope.appendEmpty(row, "td", align === null ? {} : { align });
       appendInline(scope, cell, cells[col] ?? "", true);
-      scope.appendChild(row, cell);
     }
     for (let col = table.width; col < cells.length; col++) {
-      const cell = scope.createElement("td");
+      const cell = scope.appendEmpty(row, "td");
       appendInline(scope, cell, cells[col] as string, true);
-      scope.appendChild(row, cell);
     }
-    scope.appendChild(table.body, row);
   }
 
   /**

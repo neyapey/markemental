@@ -29,31 +29,45 @@ spec restates them so each section reads complete.
 
 ## Targets
 
-`HTMLTarget` is a high-level write-only destination. Renderers build
+`HTMLTarget` is a high-level write-only destination. Renderers commit
 nodes through its methods without ever touching a DOM, and custom
 targets (collectors, serializers, remote renderers) implement the same
 interface.
 
-- Nodes start detached; appending attaches them. A `null` parent
-  addresses the top level.
+- Every call commits immediately: nodes are created already attached
+  under a parent, and a `null` parent addresses the top level. There are
+  no detached nodes and no moves: the renderer owns ordering and
+  buffering, and builds subtrees parent-first.
+- Creation comes in three positions (append, prepend, replace) times two
+  shapes: with initial text (`append`, `prepend`, `replace`) or bare
+  (`appendEmpty`, `prependEmpty`, `replaceWithEmpty`). A twin is
+  observably identical to its bare-plus-text expansion; an empty text
+  creates no child node, and twin text ids stay internal.
+- Prepend needs a real parent: top-level order is append-only, so a
+  `null` parent is a `TypeError`.
+- `remove` detaches a node and retires its id and its subtree, letting a
+  renderer retract a speculatively committed block. The replace methods
+  put a fresh node at the old position and retire the old subtree; the
+  renderer re-appends children from its own state.
 - The target returns opaque ids and owns the id-to-node mapping however
-  it likes. It cannot be queried: renderers can only create, attach,
-  overwrite, and delete.
-- Id lifecycle: ids are minted by creation calls and are valid for
-  detached nodes too, so a renderer may build a subtree detached and
-  attach it afterwards. Replacing or removing a node retires its id and
-  the ids of its subtree; reusing a retired id throws. Never construct
-  an id by hand.
-- Attributes are fixed at creation: pass them to `createElement` and
-  replace the node to change them. This keeps remote targets free of
-  mutation calls. A DOM that does not implement `setAttribute` rejects
-  attributed elements.
-- Implementations mirror the DOM: appending an attached node moves it,
-  and unknown ids throw.
+  it likes. It cannot be queried.
+- Id lifecycle: ids are minted by creation calls; removing or replacing
+  a node retires its id and the ids of its subtree, and reusing a retired
+  id throws. Never construct an id by hand.
+- Attributes are fixed at creation: pass them to the creation call and
+  replace the node to change them. A DOM that does not implement
+  `setAttribute` rejects attributed elements, eagerly — even for batched
+  targets.
 - The target never sanitizes: it creates exactly the tags and
   attributes it is told to. Sanitization is the renderer's job.
-- `flush` waits for committed updates to land: nothing for synchronous
-  targets, otherwise a promise resolving once every update has landed.
+- `batch` is a grouping hint: the target runs the function as one unit
+  and may coalesce emission, but promises nothing about landing. Nested
+  batches merge into the outermost, an empty batch is a no-op, exceptions
+  propagate after auto-close, and asynchronous functions are not awaited.
+- `flush` is the landing guarantee: nothing for synchronous targets,
+  otherwise a promise resolving once every update has landed. A batch
+  returning says nothing about landing; a flush resolving says
+  everything.
 
 Error contract. Misuse reports through dedicated errors carrying the
 offending context:
@@ -61,14 +75,9 @@ offending context:
 | Operation | Error |
 |---|---|
 | Any call with an id the target never minted or already retired | `UnknownNodeError` |
-| `replaceNode` on a node that was never attached | `DetachedNodeError` |
-| Attaching a node inside its own descendant | `HierarchyError` |
-| `createElement` with attributes on a DOM without `setAttribute` | `UnsupportedAttributesError` |
+| Attributed creation on a DOM without `setAttribute` | `UnsupportedAttributesError` |
+| `prepend`/`prependEmpty` with a `null` parent | `TypeError` |
 | `setTarget`/`setConfig` on a closed or aborted stream | `ClosedStreamError` |
-
-Replacing a node with itself is a no-op when attached, and still a
-detached-node error when not. The attributes error throws synchronously
-for sync targets and when the frame runs for batched targets.
 
 ## Renderers
 
@@ -80,6 +89,9 @@ for sync targets and when the frame runs for batched targets.
 - `writeLine` takes one complete source line without its line break;
   the renderer buffers what it needs. `flush` writes the buffered
   remainder and settles the target.
+- Renderers bracket each `writeLine` — and the `flush` remainder — in
+  `target.batch`, committing parent-first so targets see complete units.
+  Skipping the bracket stays legal: every call then stands alone.
 - Config changes apply to subsequent commits; committed output is left
   alone.
 - `setTarget` moves a live render mid-stream; it does not restart the
@@ -164,9 +176,12 @@ Without a frame scheduler, updates apply synchronously through
 - Synchronous targets hold every update immediately and `flush` is a
   no-op.
 - Batched targets mint ids synchronously and validate synchronously,
-  so unknown ids throw at call time; updates apply in call order when
-  the frame runs. `flush` resolves after the next frame carrying
-  updates, or immediately when idle.
+  so unknown ids — and unsupported attributes — throw at call time;
+  updates apply in call order when the frame runs. `batch` runs its
+  function directly: frames already coalesce everything queued between
+  them, and a synchronous function cannot straddle a frame. `flush`
+  resolves after the next frame carrying updates, or immediately when
+  idle.
 
 ## Utilities
 
