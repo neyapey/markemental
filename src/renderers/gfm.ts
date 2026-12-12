@@ -25,7 +25,6 @@ export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
   private _state: GFMState;
   private _lists: ListStack;
   private _table: {
-    scope: HTMLTarget;
     body: NodeId;
     aligns: Array<TableAlignment | null>;
     width: number;
@@ -67,6 +66,17 @@ export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
   }
 
   /**
+   * Feed several source lines in one target batch.
+   *
+   * @param lines - Next source lines, each without its line break.
+   */
+  writeLines(lines: string[]): void {
+    this._target.batch(() => {
+      for (const line of lines) this._state.addLine(line);
+    });
+  }
+
+  /**
    * Write the buffered remainder and settle the target.
    *
    * @returns A promise that resolves once all output has landed in the target.
@@ -74,17 +84,6 @@ export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
   async flush(): Promise<void> {
     this._target.batch(() => this._state.flush());
     await this._target.flush();
-  }
-
-  /**
-   * Point the renderer at another target. Open lists and tables drain
-   * into the previous target; only newly opened blocks go to the new one.
-   *
-   * @param target - Target receiving future output.
-   */
-  setTarget(target: HTMLTarget): void {
-    this._target = target;
-    this._lists.setTarget(target);
   }
 
   /**
@@ -129,8 +128,6 @@ export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
    * @param delimLine - Delimiter row line carrying column alignment.
    */
   private _applyTableHead(headLine: string, delimLine: string): void {
-    // The open table binds its target, so rows drain into it even across
-    // a mid-stream retarget.
     const scope = this._target;
     const header = splitTableRow(headLine);
     const aligns = splitTableRow(delimLine).map(parseTableAlignment);
@@ -144,7 +141,7 @@ export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
       appendInline(scope, cell, header[col] ?? "", true);
     }
     const body = scope.appendEmpty(table, "tbody");
-    this._table = { scope, body, aligns, width };
+    this._table = { body, aligns, width };
   }
 
   /**
@@ -155,7 +152,7 @@ export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
   private _applyTableRow(line: string): void {
     const table = this._table;
     if (table === null) return;
-    const scope = table.scope;
+    const scope = this._target;
     const cells = splitTableRow(line);
     const row = scope.appendEmpty(table.body, "tr");
     for (let col = 0; col < table.width; col++) {

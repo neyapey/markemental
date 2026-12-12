@@ -63,6 +63,17 @@ export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererCo
   }
 
   /**
+   * Feed several source lines in one target batch.
+   *
+   * @param lines - Next source lines, each without its line break.
+   */
+  writeLines(lines: string[]): void {
+    this._target.batch(() => {
+      for (const line of lines) this._state.addLine(line);
+    });
+  }
+
+  /**
    * Write the buffered remainder and settle the target.
    *
    * @returns A promise that resolves once all output has landed in the target.
@@ -70,17 +81,6 @@ export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererCo
   async flush(): Promise<void> {
     this._target.batch(() => this._state.flush());
     await this._target.flush();
-  }
-
-  /**
-   * Point the renderer at another target. Open lists drain into the
-   * previous target; only newly opened blocks go to the new one.
-   *
-   * @param target - Target receiving future output.
-   */
-  setTarget(target: HTMLTarget): void {
-    this._target = target;
-    this._lists.setTarget(target);
   }
 
   /**

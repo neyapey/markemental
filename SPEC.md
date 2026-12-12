@@ -77,32 +77,27 @@ offending context:
 | Any call with an id the target never minted or already retired | `UnknownNodeError` |
 | Attributed creation on a DOM without `setAttribute` | `UnsupportedAttributesError` |
 | `prepend`/`prependEmpty` with a `null` parent | `TypeError` |
-| `setTarget`/`setConfig` on a closed or aborted stream | `ClosedStreamError` |
+| `setConfig` on a closed or aborted stream | `ClosedStreamError` |
 
 ## Renderers
 
 `MarkdownRenderer` consumes lines and updates a target.
 
 - A renderer owns its target and its parse state, and writes finished
-  output to the target as input completes. The target is swappable, so
-  one instance may render into many targets over its lifetime.
+  output to the target as input completes. The target is fixed for the
+  renderer's lifetime: one renderer renders into one target.
 - `writeLine` takes one complete source line without its line break;
   the renderer buffers what it needs. `flush` writes the buffered
   remainder and settles the target.
-- Renderers bracket each `writeLine` — and the `flush` remainder — in
+- `writeLines` is an optional batch delivery: several lines in one call,
+  observably equal to sequential `writeLine` calls except batching may
+  be coarser. It is never a parsing contract — chunking is transport
+  luck, so correctness must not depend on which lines arrive together.
+- Renderers bracket each delivery — and the `flush` remainder — in one
   `target.batch`, committing parent-first so targets see complete units.
   Skipping the bracket stays legal: every call then stands alone.
 - Config changes apply to subsequent commits; committed output is left
   alone.
-- `setTarget` moves a live render mid-stream; it does not restart the
-  document. Queued updates stay with the old target while subsequent
-  commits go to the new one, except that already-open constructs drain
-  into the old target — the only split that keeps document structure
-  intact — and only newly opened blocks bind the new one.
-- Open lists bind the target that was current when the list opened, so
-  items drain into it across a retarget; nested lists bind their
-  parent's scope. An open GFM table likewise binds its opening target
-  for all rows.
 - Sanitization is the renderer's job: anything untrusted passed through
   (raw HTML, link targets) must be filtered before calling the target.
 - A renderer never touches the DOM, so the same renderer drives live
@@ -127,14 +122,19 @@ offending context:
 buffer; the renderer holds its target and parse state.
 
 - Written chunks must be unicode strings in any sizes; the stream
-  splits them into lines and feeds them to the renderer one at a time
-  without line breaks. Complete blocks render as they arrive.
+  splits them into lines and feeds them to the renderer without line
+  breaks — one `writeLines` call when a chunk holds several complete
+  lines and the renderer offers it, otherwise line by line. Complete
+  blocks render as they arrive.
 - Closing the stream renders the trailing remainder.
 - Writes after close reject with the platform's native closed-stream
   error. Non-string chunks reject with a `TypeError`. Aborting discards
   the buffered remainder without rendering it.
-- Calling `setTarget` or `setConfig` on a closed or aborted stream
-  throws instead of silently touching the old renderer.
+- A renderer that throws wedges the stream: the failed chunk is
+  retained, so further writes keep rejecting. Abort and start a new
+  stream; partial output after a throw is unspecified.
+- Calling `setConfig` on a closed or aborted stream throws instead of
+  silently touching the old renderer.
 
 ## Incremental parsing
 
@@ -142,7 +142,7 @@ The built-in renderers parse line-driven through an internal base
 state; the public renderer interface consumes lines, and third-party
 renderers are free to parse however they want.
 
-- Lines arrive one at a time. Leaf blocks buffer until a new block
+- The parser consumes lines one at a time. Leaf blocks buffer until a new block
   starts or the stream flushes, preserving a trailing holdback so a
   partial trailing block is never committed early. Flushing closes
   every open context and emits the remainder.

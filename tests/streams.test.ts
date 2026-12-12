@@ -7,8 +7,85 @@ import {
   createDOMTarget,
   createGFMStream,
   type HTMLTarget,
+  type MarkdownRenderer,
+  type NodeId,
 } from "../src/index";
-import { chunkStream, makeTestDocument, makeTestDom, makeTestRaf, writeAll } from "./helpers";
+import { chunkStream, makeTestDom, makeTestRaf, writeAll } from "./helpers";
+
+/** Target decorator counting batch() calls. */
+class BatchCountingTarget implements HTMLTarget {
+  batches = 0;
+
+  constructor(private readonly inner: HTMLTarget) {}
+
+  append(...args: Parameters<HTMLTarget["append"]>): NodeId {
+    return this.inner.append(...args);
+  }
+
+  appendEmpty(...args: Parameters<HTMLTarget["appendEmpty"]>): NodeId {
+    return this.inner.appendEmpty(...args);
+  }
+
+  appendText(...args: Parameters<HTMLTarget["appendText"]>): NodeId {
+    return this.inner.appendText(...args);
+  }
+
+  prepend(...args: Parameters<HTMLTarget["prepend"]>): NodeId {
+    return this.inner.prepend(...args);
+  }
+
+  prependEmpty(...args: Parameters<HTMLTarget["prependEmpty"]>): NodeId {
+    return this.inner.prependEmpty(...args);
+  }
+
+  replace(...args: Parameters<HTMLTarget["replace"]>): NodeId {
+    return this.inner.replace(...args);
+  }
+
+  replaceWithEmpty(...args: Parameters<HTMLTarget["replaceWithEmpty"]>): NodeId {
+    return this.inner.replaceWithEmpty(...args);
+  }
+
+  remove(...args: Parameters<HTMLTarget["remove"]>): void {
+    return this.inner.remove(...args);
+  }
+
+  batch<T>(fn: () => T): T {
+    this.batches += 1;
+    return this.inner.batch(fn);
+  }
+
+  flush(...args: Parameters<HTMLTarget["flush"]>): void | Promise<void> {
+    return this.inner.flush(...args);
+  }
+}
+
+/** Renderer that throws on one line, to pin the wedge contract. */
+class ThrowingRenderer implements MarkdownRenderer<Record<string, never>> {
+  constructor(private readonly _target: HTMLTarget) {}
+
+  get target(): HTMLTarget {
+    return this._target;
+  }
+
+  get config(): Record<string, never> {
+    return {};
+  }
+
+  writeLine(line: string): void {
+    if (line === "boom") throw new Error("boom");
+  }
+
+  writeLines(lines: string[]): void {
+    for (const line of lines) this.writeLine(line);
+  }
+
+  async flush(): Promise<void> {
+    await this._target.flush();
+  }
+
+  setConfig(_config: Record<string, never>): void {}
+}
 
 describe("stream factories", () => {
   it("creates working WritableStream pipelines of every flavor", async () => {
@@ -111,23 +188,7 @@ describe("incremental rendering", () => {
   });
 });
 
-describe("retargeting and config updates", () => {
-  it("retargets mid-stream: earlier blocks stay, later blocks move", async () => {
-    const { document, container } = makeTestDocument();
-    const first = container();
-    const second = container();
-    const stream = createGFMStream({ container: first.node, document });
-    const writer = stream.getWriter();
-    await writer.write("# a\n\nb\n");
-    expect(first.html()).toBe("<h1>a</h1>");
-    stream.setTarget(createDOMTarget({ document, container: second.node }));
-    await writer.write("\n");
-    await writer.close();
-    writer.releaseLock();
-    expect(first.html()).toBe("<h1>a</h1>");
-    expect(second.html()).toBe("<p>b</p>");
-  });
-
+describe("renderer config updates", () => {
   it("updates renderer config on the fly without disturbing the stream", async () => {
     const { document, target, html } = makeTestDom();
     const stream = createGFMStream({ container: target, document });
@@ -274,91 +335,57 @@ describe("stream and renderer accessors", () => {
     expect(renderer.config).toEqual({});
     await writeAll(stream, ["# a\n"]);
   });
-
-  it("tracks retargeting through the accessors", async () => {
-    const { document, container } = makeTestDocument();
-    const first = container();
-    const second = container();
-    const renderer = new GFMRenderer(createDOMTarget({ document, container: first.node }));
-    const stream = new MarkdownStream(renderer);
-    const next: HTMLTarget = createDOMTarget({ document, container: second.node });
-    stream.setTarget(next);
-    expect(stream.target).toBe(next);
-    expect(renderer.target).toBe(next);
-    await writeAll(stream, ["# a\n"]);
-    expect(first.html()).toBe("");
-    expect(second.html()).toBe("<h1>a</h1>");
-  });
 });
 
-describe("mid-stream retarget draining", () => {
-  it("drains open lists into the old target", async () => {
-    const { document, container } = makeTestDocument();
-    const first = container();
-    const second = container();
-    const stream = createGFMStream({ container: first.node, document });
-    const writer = stream.getWriter();
-    await writer.write("- a\n");
-    expect(first.html()).toBe("<ul><li>a</li></ul>");
-    stream.setTarget(createDOMTarget({ document, container: second.node }));
-    await writer.write("- b\n");
-    expect(first.html()).toBe("<ul><li>a</li><li>b</li></ul>");
-    expect(second.html()).toBe("");
-    await writer.write("\n- c\n");
-    await writer.close();
-    writer.releaseLock();
-    expect(first.html()).toBe("<ul><li>a</li><li>b</li></ul>");
-    expect(second.html()).toBe("<ul><li>c</li></ul>");
+describe("batched line delivery", () => {
+  const DOC = "# t\n\n- a\n- b\n\n| h |\n|---|\n| 1 |\n";
+  const PER_LINE = ["# t\n", "\n", "- a\n", "- b\n", "\n", "| h |\n", "|---|\n", "| 1 |\n"];
+
+  async function renderAll(chunks: string[]): Promise<string> {
+    const { document, target, html } = makeTestDom();
+    await writeAll(createGFMStream({ container: target, document }), chunks);
+    return html();
+  }
+
+  it("renders identical HTML however chunks split lines", async () => {
+    const whole = await renderAll([DOC]);
+    expect(await renderAll(PER_LINE)).toBe(whole);
+    expect(await renderAll(["# t\n\n- ", "a\n- b\n\n| h |\n", "|---|\n| 1 |\n"])).toBe(whole);
+    expect(whole).toContain("<table>");
   });
 
-  it("binds nested lists to their parent's target", async () => {
-    const { document, container } = makeTestDocument();
-    const first = container();
-    const second = container();
-    const stream = createGFMStream({ container: first.node, document });
-    const writer = stream.getWriter();
-    await writer.write("- a\n");
-    stream.setTarget(createDOMTarget({ document, container: second.node }));
-    await writer.write("  - nested\n");
-    await writer.close();
-    writer.releaseLock();
-    expect(first.html()).toBe("<ul><li>a<ul><li>nested</li></ul></li></ul>");
-    expect(second.html()).toBe("");
+  it("coalesces multi-line chunks into fewer batches", async () => {
+    async function run(chunks: string[]): Promise<{ html: string; batches: number }> {
+      const { document, target, html } = makeTestDom();
+      const counting = new BatchCountingTarget(createDOMTarget({ document, container: target }));
+      await writeAll(new MarkdownStream(new GFMRenderer(counting)), chunks);
+      return { html: html(), batches: counting.batches };
+    }
+    const one = await run([DOC]);
+    const many = await run(PER_LINE);
+    expect(one.html).toBe(many.html);
+    expect(one.batches).toBe(2); // one delivery batch + close flush
+    expect(many.batches).toBe(9); // one per line + close flush
   });
 
-  it("drains open tables into the old target", async () => {
-    const { document, container } = makeTestDocument();
-    const first = container();
-    const second = container();
-    const stream = createGFMStream({ container: first.node, document });
+  it("wedges when the renderer throws", async () => {
+    const { document, target } = makeTestDom();
+    const domTarget = createDOMTarget({ document, container: target });
+    const stream = new MarkdownStream(new ThrowingRenderer(domTarget));
     const writer = stream.getWriter();
-    await writer.write("| a |\n|---|\n");
-    expect(first.html()).toContain("<table>");
-    stream.setTarget(createDOMTarget({ document, container: second.node }));
-    await writer.write("| 1 |\n");
-    expect(first.html()).toContain("<td>1</td>");
-    expect(second.html()).toBe("");
-    await writer.write("\nafter\n");
-    await writer.close();
+    await expect(writer.write("a\nboom\nc\n")).rejects.toThrow("boom");
+    await expect(writer.write("d\n")).rejects.toThrow("boom");
     writer.releaseLock();
-    expect(first.html()).toBe(
-      "<table><thead><tr><th>a</th></tr></thead><tbody><tr><td>1</td></tr></tbody></table>",
-    );
-    expect(second.html()).toBe("<p>after</p>");
   });
 });
 
 describe("closed stream guards", () => {
   it("throws when mutating a closed stream", async () => {
-    const { document, container } = makeTestDocument();
-    const first = container();
-    const second = container();
-    const stream = createGFMStream({ container: first.node, document });
+    const { document, target } = makeTestDom();
+    const stream = createGFMStream({ container: target, document });
     await writeAll(stream, ["# a\n"]);
-    const next = createDOMTarget({ document, container: second.node });
-    expect(() => stream.setTarget(next)).toThrow(ClosedStreamError);
-    expect(() => stream.setTarget(next)).toThrow("closed MarkdownStream");
     expect(() => stream.setConfig({})).toThrow(ClosedStreamError);
+    expect(() => stream.setConfig({})).toThrow("closed MarkdownStream");
     try {
       stream.setConfig({});
       expect.unreachable("setConfig on a closed stream must throw");
@@ -374,7 +401,6 @@ describe("closed stream guards", () => {
     await writer.write("# a\n");
     await writer.abort(new Error("stop"));
     writer.releaseLock();
-    expect(() => stream.setTarget(stream.target)).toThrow(ClosedStreamError);
     expect(() => stream.setConfig({})).toThrow(ClosedStreamError);
   });
 });

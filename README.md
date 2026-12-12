@@ -19,7 +19,7 @@ Two stream factories cover the GFM and CommonMark flavors.
 - Inlines: emphasis, strong, inline code, links, images, autolinks, escapes, hard breaks.
 - GFM extras: tables (with column alignment) and strikethrough; CommonMark has no tables, so table syntax renders as plain paragraph text.
 - Targets batch DOM writes on `requestAnimationFrame` when given a scheduler.
-- Reusable wiring: retarget a live stream or swap renderer config mid-stream.
+- Mid-stream config: swap renderer config without disturbing the stream.
 - Runtime-aware utilities: native built-ins are preferred when available (for example `Bun.escapeHTML`), with identical-output fallbacks elsewhere.
 
 ## Install
@@ -93,7 +93,7 @@ Three main contracts:
 
 - `HTMLTarget` — high-level write-only destination. Methods deal in opaque node ids, never actual objects: each call takes a parent and commits immediately — append, prepend, replace, remove — with batching and flush around them.
 - `MarkdownStream` — a `WritableStream<string>` that splits chunks into lines and feeds them to the renderer it owns. One stream renders one document.
-- `MarkdownRenderer` — one implementation per flavor. Owns its target (swappable, so one renderer renders into many targets) and its parse state.
+- `MarkdownRenderer` — one implementation per flavor. Owns its target (fixed for life: one renderer renders into one target) and its parse state.
 
 Construction is split by role: `new` for stateful identity objects (`MarkdownStream`, `GFMRenderer`, `CommonMarkRenderer`), factory functions for implementation selection and one-call wiring (`createDOMTarget` picks the sync or frame-batched target; `createGFMStream` / `createCommonMarkStream` wire target + renderer + stream). There is no general stream factory — compose it yourself:
 
@@ -110,8 +110,6 @@ Everything is single-document: a closed stream is terminal by platform design, a
 const target = createDOMTarget({ document, container });
 const stream = new MarkdownStream(new GFMRenderer(target));
 ```
-
-Retargeting mid-stream moves only newly opened blocks: already open lists and tables drain into the previous target, the only split that keeps document structure intact.
 
 Sanitization belongs to the renderer: targets create exactly what they are told to and never filter.
 
@@ -137,7 +135,7 @@ const target = createDOMTarget({ document, container: document.getElementById("o
 const stream = new MarkdownStream(new MyRenderer(target));
 ```
 
-A custom renderer owns its constructor and parse state, and implements `target` / `config` getters plus `writeLine`, `flush`, `setTarget`, and `setConfig`. Attributes are fixed when an element is created — pass them to the creation call and replace the node to change them. A custom target implements the same `HTMLTarget` interface as the DOM targets: `append`, `appendEmpty`, `appendText`, `prepend`, `prependEmpty`, `replace`, `replaceWithEmpty`, `remove`, `batch`, and `flush`. Targets report misuse through dedicated errors (`UnknownNodeError`, `UnsupportedAttributesError`) so renderers can handle them. Sanitization is up to the renderer: the target creates exactly what it is told to. Targets that serialize to strings can use the exported `escapeHTML` helper, which prefers `Bun.escapeHTML` when available. See the TSDoc on `MarkdownStream`, `MarkdownRenderer`, and `HTMLTarget` for details.
+A custom renderer owns its constructor and parse state, and implements `target` / `config` getters plus `writeLine`, `flush`, and `setConfig` — and optionally `writeLines`, which the stream calls when a chunk holds several lines so the renderer can batch them. Attributes are fixed when an element is created — pass them to the creation call and replace the node to change them. A custom target implements the same `HTMLTarget` interface as the DOM targets: `append`, `appendEmpty`, `appendText`, `prepend`, `prependEmpty`, `replace`, `replaceWithEmpty`, `remove`, `batch`, and `flush`. Targets report misuse through dedicated errors (`UnknownNodeError`, `UnsupportedAttributesError`) so renderers can handle them. Sanitization is up to the renderer: the target creates exactly what it is told to. Targets that serialize to strings can use the exported `escapeHTML` helper, which prefers `Bun.escapeHTML` when available. See the TSDoc on `MarkdownStream`, `MarkdownRenderer`, and `HTMLTarget` for details.
 
 ## MVP limitations
 

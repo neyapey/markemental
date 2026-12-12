@@ -2,19 +2,19 @@ import { HTMLTarget } from "./target";
 import { MarkdownRenderer } from "./renderer";
 
 /**
- * `setTarget` or `setConfig` was called on a closed or aborted stream.
+ * `setConfig` was called on a closed or aborted stream.
  * Carries the rejected action.
  *
  * @public
  */
 export class ClosedStreamError extends Error {
   /** Action that was rejected. */
-  readonly action: "setTarget" | "setConfig";
+  readonly action: "setConfig";
 
   /**
    * @param action - Action that was rejected.
    */
-  constructor(action: "setTarget" | "setConfig") {
+  constructor(action: "setConfig") {
     super(`Cannot ${action} on a closed MarkdownStream`);
     this.name = "ClosedStreamError";
     this.action = action;
@@ -26,9 +26,11 @@ export class ClosedStreamError extends Error {
  *
  * @remarks
  * Write unicode string chunks in any sizes; the stream splits them into
- * lines itself and feeds them to its renderer one at a time, and complete
- * blocks render to the target as they arrive. Consult the full
- * documentation for more details.
+ * lines itself and feeds them to its renderer, and complete blocks render
+ * to the target as they arrive. When a chunk holds more than one complete
+ * line and the renderer offers `writeLines`, the lines go over in one call;
+ * otherwise they go line by line. Consult the full documentation for more
+ * details.
  *
  * Pass a built-in renderer (`GFMRenderer`, `CommonMarkRenderer`) or your
  * own `MarkdownRenderer` implementation, already pointed at a DOM target
@@ -56,18 +58,25 @@ export class MarkdownStream<Config> extends WritableStream<string> {
    */
   constructor(renderer: MarkdownRenderer<Config>) {
     let buffer = "";
+    const writeLines = renderer.writeLines?.bind(renderer) ?? null;
     super({
       write: (chunk) => {
         if (typeof chunk !== "string") {
           throw new TypeError(`MarkdownStream chunks must be strings, received ${typeof chunk}`);
         }
         buffer += chunk;
-        let at = buffer.indexOf("\n");
+        const lines: string[] = [];
+        let rest = buffer;
+        let at = rest.indexOf("\n");
         while (at !== -1) {
-          renderer.writeLine(buffer.slice(0, at).replace(/\r$/, ""));
-          buffer = buffer.slice(at + 1);
-          at = buffer.indexOf("\n");
+          lines.push(rest.slice(0, at).replace(/\r$/, ""));
+          rest = rest.slice(at + 1);
+          at = rest.indexOf("\n");
         }
+        if (lines.length === 0) return;
+        if (lines.length > 1 && writeLines !== null) writeLines(lines);
+        else for (const line of lines) renderer.writeLine(line);
+        buffer = rest;
       },
       close: () => {
         this._settled = true;
@@ -101,32 +110,19 @@ export class MarkdownStream<Config> extends WritableStream<string> {
   }
 
   /**
-   * Retarget this stream for another target: subsequent commits go there.
-   *
-   * @param target - Target receiving future output.
-   * @throws {@link ClosedStreamError} when the stream is closed or
-   * aborted: mutating a dead stream would silently act on a renderer the
-   * caller has likely moved on from.
-   */
-  setTarget(target: HTMLTarget): void {
-    this._assertOpen("setTarget");
-    this._renderer.setTarget(target);
-  }
-
-  /**
    * Update the renderer config on the fly. Applies to subsequent commits.
    *
    * @param config - Next config.
    * @throws {@link ClosedStreamError} when the stream is closed or aborted.
    */
   setConfig(config: Config): void {
-    this._assertOpen("setConfig");
+    this._assertOpen();
     this._renderer.setConfig(config);
   }
 
-  private _assertOpen(action: "setTarget" | "setConfig"): void {
+  private _assertOpen(): void {
     if (this._settled) {
-      throw new ClosedStreamError(action);
+      throw new ClosedStreamError("setConfig");
     }
   }
 }

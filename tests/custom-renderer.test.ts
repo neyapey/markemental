@@ -8,7 +8,7 @@ import {
   type MarkdownRenderer,
   type NodeId,
 } from "../src/index";
-import { makeTestDocument, makeTestDom, makeTestRaf } from "./helpers";
+import { makeTestDom, makeTestRaf } from "./helpers";
 
 /** Config for the example renderer below. */
 interface LinePrefixConfig {
@@ -42,10 +42,6 @@ class LineParagraphRenderer implements MarkdownRenderer<LinePrefixConfig> {
 
   async flush(): Promise<void> {
     await this._target.flush();
-  }
-
-  setTarget(target: HTMLTarget): void {
-    this._target = target;
   }
 
   setConfig(config: LinePrefixConfig): void {
@@ -230,21 +226,17 @@ describe("user-provided renderer", () => {
     expect(collecting.toHTML()).toBe('<p class="line">x</p><p class="line">y</p>');
   });
 
-  it("retargets the stream and updates renderer config on the fly", async () => {
-    const { document, container } = makeTestDocument();
-    const first = container();
-    const second = container();
-    const targetA = createDOMTarget({ document, container: first.node });
-    const stream = new MarkdownStream(new LineParagraphRenderer(targetA));
+  it("updates renderer config on the fly", async () => {
+    const { document, target, html } = makeTestDom();
+    const domTarget = createDOMTarget({ document, container: target });
+    const stream = new MarkdownStream(new LineParagraphRenderer(domTarget));
     const writer = stream.getWriter();
     await writer.write("a\n");
-    expect(first.html()).toBe('<p class="line">a</p>');
+    expect(html()).toBe('<p class="line">a</p>');
     stream.setConfig({ prefix: "|" });
-    stream.setTarget(createDOMTarget({ document, container: second.node }));
     await writer.write("b\n");
     await writer.close();
     writer.releaseLock();
-    expect(first.html()).toBe('<p class="line">a</p>');
-    expect(second.html()).toBe('<p class="line">|b</p>');
+    expect(html()).toBe('<p class="line">a</p><p class="line">|b</p>');
   });
 });

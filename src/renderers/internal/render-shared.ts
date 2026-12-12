@@ -4,8 +4,6 @@ import { appendInline, splitHardBreak } from "./parser/inline";
 
 /** An open list waiting for more items (possibly nested). */
 interface OpenListFrame {
-  /** Target the list subtree is bound to. */
-  scope: HTMLTarget;
   /** Committed list id items append to. */
   id: NodeId;
   /** Latest item; nested lists open inside it. Null until the first item. */
@@ -18,8 +16,7 @@ interface OpenListFrame {
  *
  * @remarks
  * Internal helper owned by a renderer. Both flavors use it; the `gfm`
- * flag only switches inline parsing inside items. See SPEC.md § Renderers
- * for the target-binding rules.
+ * flag only switches inline parsing inside items.
  *
  * @internal
  */
@@ -29,22 +26,12 @@ export class ListStack {
   private _open: OpenListFrame[] = [];
 
   /**
-   * @param target - Destination for newly opened root lists.
+   * @param target - Destination for committed lists.
    * @param gfm - Enable GFM-only inlines inside items.
    */
   constructor(target: HTMLTarget, gfm: boolean) {
     this._target = target;
     this._gfm = gfm;
-  }
-
-  /**
-   * Point the stack at another target; newly opened root lists go there.
-   * Already open lists stay bound to their own target.
-   *
-   * @param target - Target receiving future output.
-   */
-  setTarget(target: HTMLTarget): void {
-    this._target = target;
   }
 
   /**
@@ -54,10 +41,9 @@ export class ListStack {
    */
   openList(ordered: boolean): void {
     const top = this._open[this._open.length - 1];
-    const scope = top?.scope ?? this._target;
     const parent = top?.currentItem ?? null;
-    const list = scope.appendEmpty(parent, ordered ? "ol" : "ul");
-    this._open.push({ scope, id: list, currentItem: null });
+    const list = this._target.appendEmpty(parent, ordered ? "ol" : "ul");
+    this._open.push({ id: list, currentItem: null });
   }
 
   /**
@@ -67,8 +53,8 @@ export class ListStack {
    */
   addItem(text: string): void {
     const top = this._open[this._open.length - 1] as OpenListFrame;
-    const item = top.scope.appendEmpty(top.id, "li");
-    appendInline(top.scope, item, text, this._gfm);
+    const item = this._target.appendEmpty(top.id, "li");
+    appendInline(this._target, item, text, this._gfm);
     top.currentItem = item;
   }
 

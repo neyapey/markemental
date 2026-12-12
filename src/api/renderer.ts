@@ -28,21 +28,22 @@ export interface MarkdownRenderer<Config> {
    */
   writeLine(line: string): void;
   /**
+   * Feed several complete lines at once. The stream calls this only when a
+   * chunk holds more than one complete line and the renderer offers it;
+   * otherwise it loops {@link MarkdownRenderer.writeLine}. Must equal
+   * sequential `writeLine` calls observably, except batching may be coarser
+   * (one target batch around the whole delivery). Never a parsing contract:
+   * chunking is transport luck, so correctness must not depend on it.
+   *
+   * @param lines - Next source lines, each without its line break.
+   */
+  writeLines?(lines: string[]): void;
+  /**
    * Flush buffered partial state to the target and settle it.
    *
    * @returns A promise that resolves once all output has landed in the target.
    */
   flush(): Promise<void>;
-  /**
-   * Point the renderer at another target. Queued updates stay with the old
-   * target; subsequent commits go to the new one. Constructs already open
-   * (lists, tables) drain into the old target — the only split that keeps
-   * document structure intact — and only newly opened blocks bind the new
-   * one.
-   *
-   * @param target - Target receiving future output.
-   */
-  setTarget(target: HTMLTarget): void;
   /**
    * Replace the renderer config. Applies to subsequent commits; output
    * already committed is left alone.
