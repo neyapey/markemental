@@ -29,8 +29,8 @@ interface ListFrame {
  * Shared incremental line-driven parser for block structure.
  *
  * @remarks
- * Internal base owned by the flavor states below. See SPEC.md
- * § Incremental parsing for buffering, holdback, and fragment rules.
+ * Internal base owned by the flavor states below. See SPEC.md §7
+ * for buffering, holdback, and fragment rules.
  *
  * @internal
  */
