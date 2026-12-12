@@ -2,26 +2,6 @@ import { HTMLTarget } from "./target";
 import { MarkdownRenderer } from "./renderer";
 
 /**
- * `setConfig` was called on a closed or aborted stream.
- * Carries the rejected action.
- *
- * @public
- */
-export class ClosedStreamError extends Error {
-  /** Action that was rejected. */
-  readonly action: "setConfig";
-
-  /**
-   * @param action - Action that was rejected.
-   */
-  constructor(action: "setConfig") {
-    super(`Cannot ${action} on a closed MarkdownStream`);
-    this.name = "ClosedStreamError";
-    this.action = action;
-  }
-}
-
-/**
  * Incremental markdown stream: a `WritableStream` of markdown text.
  *
  * @remarks
@@ -50,7 +30,6 @@ export class ClosedStreamError extends Error {
  */
 export class MarkdownStream<Config> extends WritableStream<string> {
   private _renderer: MarkdownRenderer<Config>;
-  private _settled = false;
 
   /**
    * @param renderer - Line-consuming renderer holding its own target and
@@ -79,7 +58,6 @@ export class MarkdownStream<Config> extends WritableStream<string> {
         buffer = rest;
       },
       close: () => {
-        this._settled = true;
         if (buffer !== "") {
           const rest = buffer.replace(/\r$/, "");
           buffer = "";
@@ -88,7 +66,6 @@ export class MarkdownStream<Config> extends WritableStream<string> {
         return renderer.flush();
       },
       abort: () => {
-        this._settled = true;
         buffer = "";
       },
     });
@@ -110,19 +87,13 @@ export class MarkdownStream<Config> extends WritableStream<string> {
   }
 
   /**
-   * Update the renderer config on the fly. Applies to subsequent commits.
+   * Update the renderer config on the fly. Applies to subsequent commits;
+   * on a closed or aborted stream there are none left, so the call lands
+   * on the dead renderer and changes nothing observable.
    *
    * @param config - Next config.
-   * @throws {@link ClosedStreamError} when the stream is closed or aborted.
    */
   setConfig(config: Config): void {
-    this._assertOpen();
     this._renderer.setConfig(config);
-  }
-
-  private _assertOpen(): void {
-    if (this._settled) {
-      throw new ClosedStreamError("setConfig");
-    }
   }
 }

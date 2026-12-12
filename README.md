@@ -104,7 +104,7 @@ const target = createDOMTarget({ document, container: document.getElementById("o
 const stream = new MarkdownStream(new GFMRenderer(target));
 ```
 
-Everything is single-document: a closed stream is terminal by platform design, and mutating one throws. Render the next document with new instances all the way down — benchmarking showed reuse buys nothing over fresh construction, so keep it simple:
+Everything is single-document: a closed stream is terminal by platform design, and further writes reject. Render the next document with new instances all the way down — benchmarking showed reuse buys nothing over fresh construction, so keep it simple:
 
 ```ts
 const target = createDOMTarget({ document, container });

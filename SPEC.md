@@ -77,7 +77,6 @@ offending context:
 | Any call with an id the target never minted or already retired | `UnknownNodeError` |
 | Attributed creation on a DOM without `setAttribute` | `UnsupportedAttributesError` |
 | `prepend`/`prependEmpty` with a `null` parent | `TypeError` |
-| `setConfig` on a closed or aborted stream | `ClosedStreamError` |
 
 ## Renderers
 
@@ -133,8 +132,9 @@ buffer; the renderer holds its target and parse state.
 - A renderer that throws wedges the stream: the failed chunk is
   retained, so further writes keep rejecting. Abort and start a new
   stream; partial output after a throw is unspecified.
-- Calling `setConfig` on a closed or aborted stream throws instead of
-  silently touching the old renderer.
+- Calling `setConfig` on a closed or aborted stream is accepted and
+  lands on the dead renderer; with no commits left, it changes nothing
+  observable.
 
 ## Incremental parsing
 

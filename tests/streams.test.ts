@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  ClosedStreamError,
   GFMRenderer,
   MarkdownStream,
   createCommonMarkStream,
@@ -379,28 +378,23 @@ describe("batched line delivery", () => {
   });
 });
 
-describe("closed stream guards", () => {
-  it("throws when mutating a closed stream", async () => {
-    const { document, target } = makeTestDom();
+describe("config after close", () => {
+  it("silently accepts setConfig on a closed stream", async () => {
+    const { document, target, html } = makeTestDom();
     const stream = createGFMStream({ container: target, document });
     await writeAll(stream, ["# a\n"]);
-    expect(() => stream.setConfig({})).toThrow(ClosedStreamError);
-    expect(() => stream.setConfig({})).toThrow("closed MarkdownStream");
-    try {
-      stream.setConfig({});
-      expect.unreachable("setConfig on a closed stream must throw");
-    } catch (error) {
-      expect((error as ClosedStreamError).action).toBe("setConfig");
-    }
+    expect(() => stream.setConfig({})).not.toThrow();
+    expect(stream.renderer.config).toEqual({});
+    expect(html()).toBe("<h1>a</h1>");
   });
 
-  it("throws when mutating an aborted stream", async () => {
+  it("silently accepts setConfig on an aborted stream", async () => {
     const { document, target } = makeTestDom();
     const stream = createGFMStream({ container: target, document });
     const writer = stream.getWriter();
     await writer.write("# a\n");
     await writer.abort(new Error("stop"));
     writer.releaseLock();
-    expect(() => stream.setConfig({})).toThrow(ClosedStreamError);
+    expect(() => stream.setConfig({})).not.toThrow();
   });
 });
