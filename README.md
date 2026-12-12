@@ -9,18 +9,13 @@
 
 Incremental markdown renderer for streamed content. Write markdown chunks as they arrive and watch complete blocks render progressively — in the browser or on the server.
 
-Two stream factories cover the GFM and CommonMark flavors.
-
 ## Features
 
-- Streaming input: `write()` chunks as they arrive, `close()` the remainder — or `pipeTo` a response body straight in.
-- Incremental commit: tables render row-by-row from the delimiter row on, and lists item-by-item, instead of waiting for the whole block.
-- Blocks: headings, paragraphs, fenced code, bullet and ordered lists, blockquotes, thematic breaks.
-- Inlines: emphasis, strong, inline code, links, images, autolinks, escapes, hard breaks.
-- GFM extras: tables (with column alignment) and strikethrough; CommonMark has no tables, so table syntax renders as plain paragraph text.
-- Targets batch DOM writes on `requestAnimationFrame` when given a scheduler.
-- Mid-stream config: swap renderer config without disturbing the stream.
-- Runtime-aware utilities: native built-ins are preferred when available (for example `Bun.escapeHTML`), with identical-output fallbacks elsewhere.
+- Streaming input: `write()` chunks as they arrive, `close()` the rest — or `pipeTo` a markdown text stream straight in.
+- Incremental rendering: tables commit row-by-row from the delimiter row on, and lists item-by-item, instead of waiting for the whole block.
+- CommonMark blocks and inlines, plus GFM tables and strikethrough via flavor factories.
+- Frame-batched DOM writes when given a scheduler.
+- Custom renderers and targets through two small interfaces.
 
 ## Install
 
@@ -55,10 +50,21 @@ await writer.close();
 writer.releaseLock();
 ```
 
-Or pipe a byte stream straight in (decode it to text first — the stream consumes unicode strings):
+Or pipe a markdown text stream straight in. The stream consumes markdown strings — not bytes, and not protocol framing — so decode and unwrap the response first. SSE envelopes, JSON bodies, and markers like `[DONE]` would otherwise render as literal text:
 
 ```ts
-await textStream.pipeTo(createGFMStream({ container: target, document }));
+const markdown = responseBody
+  .pipeThrough(new TextDecoderStream()) // bytes → text, split code points intact
+  .pipeThrough(
+    new TransformStream({
+      transform(chunk, controller) {
+        // Your protocol parsing here: extract content deltas, drop [DONE].
+        controller.enqueue(extractMarkdown(chunk));
+      },
+    }),
+  );
+
+await markdown.pipeTo(createGFMStream({ container: target, document }));
 ```
 
 Render on the server with linkedom:
@@ -85,37 +91,11 @@ Pick a stream by flavor:
 | `createGFMStream` | GFM |
 | `createCommonMarkStream` | CommonMark |
 
-The trailing partial block is held back until more input completes it or the stream closes. Tables commit once the delimiter row arrives and lists commit per item, so large blocks render progressively. Writes after close reject with the platform's native error. See the TSDoc on each factory for details.
-
-## Architecture
-
-Three main contracts:
-
-- `HTMLTarget` — high-level write-only destination. Methods deal in opaque node ids, never actual objects: each call takes a parent and commits immediately — append, prepend, replace, remove — with batching and flush around them.
-- `MarkdownStream` — a `WritableStream<string>` that splits chunks into lines and feeds them to the renderer it owns. One stream renders one document.
-- `MarkdownRenderer` — one implementation per flavor. Owns its target (fixed for life: one renderer renders into one target) and its parse state.
-
-Construction is split by role: `new` for stateful identity objects (`MarkdownStream`, `GFMRenderer`, `CommonMarkRenderer`), factory functions for implementation selection and one-call wiring (`createDOMTarget` picks the sync or frame-batched target; `createGFMStream` / `createCommonMarkStream` wire target + renderer + stream). There is no general stream factory — compose it yourself:
-
-```ts
-import { GFMRenderer, MarkdownStream, createDOMTarget } from "markemental";
-
-const target = createDOMTarget({ document, container: document.getElementById("out")! });
-const stream = new MarkdownStream(new GFMRenderer(target));
-```
-
-Everything is single-document: a closed stream is terminal by platform design, and further writes reject. Render the next document with new instances all the way down — benchmarking showed reuse buys nothing over fresh construction, so keep it simple:
-
-```ts
-const target = createDOMTarget({ document, container });
-const stream = new MarkdownStream(new GFMRenderer(target));
-```
-
-Sanitization belongs to the renderer: targets create exactly what they are told to and never filter.
+The trailing partial block is held back until more input completes it or the stream closes. Writes after close reject with the platform's native error.
 
 ## Custom renderers and targets
 
-Renderers consume lines and build output through a write-only `HTMLTarget`; they never touch the DOM. Every call takes a parent and commits immediately, returning an opaque node id, and a `null` parent addresses the top level:
+Renderers turn lines into output through a write-only `HTMLTarget`, using opaque node ids instead of DOM objects:
 
 ```ts
 const paragraph = target.appendEmpty(null, "p");
@@ -124,9 +104,7 @@ target.appendText(paragraph, "hello");
 target.append(null, "p", "hello");
 ```
 
-Wrap each block's calls in `target.batch` so coalescing targets emit them as one unit, and use the exported `appendMany` helper for runs of same-tag siblings.
-
-Implement `MarkdownRenderer<YourConfig>` to bring your own flavor or wrap a third-party parser, and compose it with any target through `MarkdownStream`:
+Implement `MarkdownRenderer` to bring your own flavor or wrap a third-party parser, and compose it with any target through `MarkdownStream`:
 
 ```ts
 import { MarkdownStream, createDOMTarget } from "markemental";
@@ -135,7 +113,17 @@ const target = createDOMTarget({ document, container: document.getElementById("o
 const stream = new MarkdownStream(new MyRenderer(target));
 ```
 
-A custom renderer owns its constructor and parse state, and implements `target` / `config` getters plus `writeLine`, `flush`, and `setConfig` — and optionally `writeLines`, which the stream calls when a chunk holds several lines so the renderer can batch them. Attributes are fixed when an element is created — pass them to the creation call and replace the node to change them. A custom target implements the same `HTMLTarget` interface as the DOM targets: `append`, `appendEmpty`, `appendText`, `prepend`, `prependEmpty`, `replace`, `replaceWithEmpty`, `remove`, `batch`, and `flush`. Targets report misuse through dedicated errors (`UnknownNodeError`, `UnsupportedAttributesError`) so renderers can handle them. Sanitization is up to the renderer: the target creates exactly what it is told to. Targets that serialize to strings can use the exported `escapeHTML` helper, which prefers `Bun.escapeHTML` when available. See the TSDoc on `MarkdownStream`, `MarkdownRenderer`, and `HTMLTarget` for details.
+Attributes are fixed at creation — replace the node to change them. Wrap each block's calls in `target.batch`, and use the exported `appendMany` and `escapeHTML` helpers where they fit. Sanitization is the renderer's job: targets create exactly what they are told to. See the TSDoc on `MarkdownStream`, `MarkdownRenderer`, and `HTMLTarget` for the full contracts.
+
+## Architecture
+
+Three contracts:
+
+- `HTMLTarget` — write-only destination. Every call takes a parent and commits immediately.
+- `MarkdownStream` — a `WritableStream<string>` splitting chunks into lines for the renderer it owns.
+- `MarkdownRenderer` — one implementation per flavor, holding its target and parse state.
+
+One stream renders one document: after `close`, render the next document with fresh instances all the way down.
 
 ## MVP limitations
 
@@ -165,6 +153,8 @@ npm install
 npm run check   # typecheck + build + test
 npm test        # vitest run
 ```
+
+Contributing? Read [SPEC.md](SPEC.md) first: it is the normative specification — contracts, parsing rules, and the conformance expectations all changes must satisfy.
 
 ## License
 
