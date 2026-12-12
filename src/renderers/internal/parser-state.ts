@@ -30,15 +30,18 @@ interface ListFrame {
  *
  * @remarks
  * Internal base owned by the flavor states below. See SPEC.md §7
- * for buffering, holdback, and fragment rules.
+ * for buffering, holdback, and fragment rules. Truly private
+ * state uses `#` like everywhere else; `protected` members stay
+ * underscore-prefixed because `#` members cannot cross the
+ * base/subclass boundary.
  *
  * @internal
  */
 export class BlockParserState {
   protected _pending: string[] = [];
-  private _fence: OpenFence | null = null;
-  private _quote: string[] | null = null;
-  private _lists: ListFrame[] = [];
+  #fence: OpenFence | null = null;
+  #quote: string[] | null = null;
+  #lists: ListFrame[] = [];
 
   /**
    * @param emit - Receives parse fragments in document order.
@@ -61,14 +64,14 @@ export class BlockParserState {
    * Close every open context and emit the trailing remainder.
    */
   flush(): void {
-    this._closeLists();
-    if (this._quote !== null) {
-      this._pending.push(...this._quote);
-      this._quote = null;
+    this.#closeLists();
+    if (this.#quote !== null) {
+      this._pending.push(...this.#quote);
+      this.#quote = null;
     }
-    if (this._fence !== null) {
-      this._pending.push(this._fence.openLine, ...this._fence.content);
-      this._fence = null;
+    if (this.#fence !== null) {
+      this._pending.push(this.#fence.openLine, ...this.#fence.content);
+      this.#fence = null;
     }
     this._takeAll();
   }
@@ -80,13 +83,13 @@ export class BlockParserState {
    * @returns True when the line was consumed.
    */
   protected _consumeFence(line: string): boolean {
-    if (this._fence === null) return false;
-    if (fenceCloses(this._fence, line)) {
-      this._pending.push(this._fence.openLine, ...this._fence.content, line);
-      this._fence = null;
-      this._takeComplete();
+    if (this.#fence === null) return false;
+    if (fenceCloses(this.#fence, line)) {
+      this._pending.push(this.#fence.openLine, ...this.#fence.content, line);
+      this.#fence = null;
+      this.#takeComplete();
     } else {
-      this._fence.content.push(line);
+      this.#fence.content.push(line);
     }
     return true;
   }
@@ -99,13 +102,13 @@ export class BlockParserState {
    * @returns True when the line was consumed or reprocessed.
    */
   protected _consumeLists(line: string): boolean {
-    if (this._lists.length === 0) return false;
+    if (this.#lists.length === 0) return false;
     const item = matchListItem(line);
     if (item !== null) {
-      this._listItem(item);
+      this.#listItem(item);
       return true;
     }
-    this._closeLists();
+    this.#closeLists();
     this.addLine(line);
     return true;
   }
@@ -118,13 +121,13 @@ export class BlockParserState {
    * @returns True when the line was consumed.
    */
   protected _consumeQuote(line: string): boolean {
-    if (this._quote === null) return false;
+    if (this.#quote === null) return false;
     if (matchQuote(line) !== null) {
-      this._quote.push(line);
+      this.#quote.push(line);
       return true;
     }
-    this._pending.push(...this._quote);
-    this._quote = null;
+    this._pending.push(...this.#quote);
+    this.#quote = null;
     return false;
   }
 
@@ -141,7 +144,7 @@ export class BlockParserState {
     const fence = matchFence(line);
     if (fence !== null) {
       this._takeAll();
-      this._fence = { marker: fence.marker, length: fence.length, openLine: line, content: [] };
+      this.#fence = { marker: fence.marker, length: fence.length, openLine: line, content: [] };
       return;
     }
     if (matchHeading(line) !== null || isRuleLine(line)) {
@@ -151,18 +154,18 @@ export class BlockParserState {
     }
     if (matchQuote(line) !== null) {
       this._takeAll();
-      this._quote = [line];
+      this.#quote = [line];
       return;
     }
     const item = matchListItem(line);
     if (item !== null) {
       this._takeAll();
-      this._listItem(item);
+      this.#listItem(item);
       return;
     }
     if (this._classifyPipe(line)) return;
     this._pending.push(line);
-    this._takeComplete();
+    this.#takeComplete();
   }
 
   /**
@@ -177,33 +180,33 @@ export class BlockParserState {
     return false;
   }
 
-  private _listItem(item: ListItemMatch): void {
-    while (this._lists.length > 0 && item.indent < (this._lists[this._lists.length - 1] as ListFrame).indent) {
-      this._lists.pop();
+  #listItem(item: ListItemMatch): void {
+    while (this.#lists.length > 0 && item.indent < (this.#lists[this.#lists.length - 1] as ListFrame).indent) {
+      this.#lists.pop();
       this._emit({ kind: "listEnd" });
     }
-    const top = this._lists[this._lists.length - 1];
+    const top = this.#lists[this.#lists.length - 1];
     if (top && top.indent === item.indent && top.ordered === item.ordered) {
       this._emit({ kind: "listItem", text: item.text });
       return;
     }
     if (top && top.indent === item.indent) {
-      this._lists.pop();
+      this.#lists.pop();
       this._emit({ kind: "listEnd" });
     }
     this._emit({ kind: "listStart", ordered: item.ordered });
-    this._lists.push({ ordered: item.ordered, indent: item.indent });
+    this.#lists.push({ ordered: item.ordered, indent: item.indent });
     this._emit({ kind: "listItem", text: item.text });
   }
 
-  private _closeLists(): void {
-    while (this._lists.length > 0) {
-      this._lists.pop();
+  #closeLists(): void {
+    while (this.#lists.length > 0) {
+      this.#lists.pop();
       this._emit({ kind: "listEnd" });
     }
   }
 
-  private _takeComplete(): void {
+  #takeComplete(): void {
     // Drop separator blanks first: they carry no content, and trimming
     // guarantees the last block ends at the buffer end so the holdback slice
     // below keeps exactly that block's lines.
@@ -256,8 +259,8 @@ export class CommonMarkState extends BlockParserState {}
  * @internal
  */
 export class GFMState extends BlockParserState {
-  private _tableOpen = false;
-  private _candidate: string | null = null;
+  #tableOpen = false;
+  #candidate: string | null = null;
 
   /**
    * Feed one source line; completed fragments emit to the handler.
@@ -266,10 +269,10 @@ export class GFMState extends BlockParserState {
    */
   override addLine(line: string): void {
     if (this._consumeFence(line)) return;
-    if (this._consumeTable(line)) return;
+    if (this.#consumeTable(line)) return;
     if (this._consumeLists(line)) return;
     if (this._consumeQuote(line)) return;
-    if (this._consumeCandidate(line)) return;
+    if (this.#consumeCandidate(line)) return;
     this._classify(line);
   }
 
@@ -277,13 +280,13 @@ export class GFMState extends BlockParserState {
    * Close every open context and emit the trailing remainder.
    */
   override flush(): void {
-    if (this._candidate !== null) {
-      this._pending.push(this._candidate);
-      this._candidate = null;
+    if (this.#candidate !== null) {
+      this._pending.push(this.#candidate);
+      this.#candidate = null;
     }
-    if (this._tableOpen) {
+    if (this.#tableOpen) {
       this._emit({ kind: "tableEnd" });
-      this._tableOpen = false;
+      this.#tableOpen = false;
     }
     super.flush();
   }
@@ -295,14 +298,14 @@ export class GFMState extends BlockParserState {
    * @param line - Next source line.
    * @returns True when the line was consumed or reprocessed.
    */
-  private _consumeTable(line: string): boolean {
-    if (!this._tableOpen) return false;
+  #consumeTable(line: string): boolean {
+    if (!this.#tableOpen) return false;
     if (!isBlankLine(line) && line.includes("|")) {
       this._emit({ kind: "tableRow", line });
       return true;
     }
     this._emit({ kind: "tableEnd" });
-    this._tableOpen = false;
+    this.#tableOpen = false;
     this.addLine(line);
     return true;
   }
@@ -313,16 +316,16 @@ export class GFMState extends BlockParserState {
    * @param line - Next source line.
    * @returns True when a table opened.
    */
-  private _consumeCandidate(line: string): boolean {
-    if (this._candidate === null) return false;
+  #consumeCandidate(line: string): boolean {
+    if (this.#candidate === null) return false;
     if (isTableDelimiter(line)) {
-      this._emit({ kind: "tableHead", headLine: this._candidate, delimLine: line });
-      this._candidate = null;
-      this._tableOpen = true;
+      this._emit({ kind: "tableHead", headLine: this.#candidate, delimLine: line });
+      this.#candidate = null;
+      this.#tableOpen = true;
       return true;
     }
-    this._pending.push(this._candidate);
-    this._candidate = null;
+    this._pending.push(this.#candidate);
+    this.#candidate = null;
     return false;
   }
 
@@ -335,7 +338,7 @@ export class GFMState extends BlockParserState {
   protected override _classifyPipe(line: string): boolean {
     if (!line.includes("|")) return false;
     this._takeAll();
-    this._candidate = line;
+    this.#candidate = line;
     return true;
   }
 }

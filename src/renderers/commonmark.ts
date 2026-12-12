@@ -22,10 +22,10 @@ import { ListStack, renderLeafBlock } from "./internal/render-shared";
  * @public
  */
 export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererConfig> {
-  private _target: HTMLTarget;
-  private _config: CommonMarkRendererConfig;
-  private _state: CommonMarkState;
-  private _lists: ListStack;
+  #target: HTMLTarget;
+  #config: CommonMarkRendererConfig;
+  #state: CommonMarkState;
+  #lists: ListStack;
 
   /**
    * @param target - Destination for rendered output, from `createDOMTarget`
@@ -33,24 +33,24 @@ export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererCo
    * @param config - CommonMark rendering config.
    */
   constructor(target: HTMLTarget, config: CommonMarkRendererConfig = {}) {
-    this._target = target;
-    this._config = config;
-    this._state = new CommonMarkState((fragment) => this._applyFragment(fragment));
-    this._lists = new ListStack(target, false);
+    this.#target = target;
+    this.#config = config;
+    this.#state = new CommonMarkState((fragment) => this.#applyFragment(fragment));
+    this.#lists = new ListStack(target, false);
   }
 
   /**
    * Target receiving committed output.
    */
   get target(): HTMLTarget {
-    return this._target;
+    return this.#target;
   }
 
   /**
    * Config applying to subsequent commits.
    */
   get config(): CommonMarkRendererConfig {
-    return this._config;
+    return this.#config;
   }
 
   /**
@@ -59,7 +59,7 @@ export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererCo
    * @param line - Next source line, without its line break.
    */
   writeLine(line: string): void {
-    this._target.batch(() => this._state.addLine(line));
+    this.#target.batch(() => this.#state.addLine(line));
   }
 
   /**
@@ -68,8 +68,8 @@ export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererCo
    * @param lines - Next source lines, each without its line break.
    */
   writeLines(lines: string[]): void {
-    this._target.batch(() => {
-      for (const line of lines) this._state.addLine(line);
+    this.#target.batch(() => {
+      for (const line of lines) this.#state.addLine(line);
     });
   }
 
@@ -79,8 +79,8 @@ export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererCo
    * @returns A promise that resolves once all output has landed in the target.
    */
   async flush(): Promise<void> {
-    this._target.batch(() => this._state.flush());
-    await this._target.flush();
+    this.#target.batch(() => this.#state.flush());
+    await this.#target.flush();
   }
 
   /**
@@ -89,22 +89,22 @@ export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererCo
    * @param config - Next config.
    */
   setConfig(config: CommonMarkRendererConfig): void {
-    this._config = config;
+    this.#config = config;
   }
 
-  private _applyFragment(fragment: ParseFragment): void {
+  #applyFragment(fragment: ParseFragment): void {
     switch (fragment.kind) {
       case "block":
-        renderLeafBlock(this._target, fragment.block, false);
+        renderLeafBlock(this.#target, fragment.block, false);
         break;
       case "listStart":
-        this._lists.openList(fragment.ordered);
+        this.#lists.openList(fragment.ordered);
         break;
       case "listItem":
-        this._lists.addItem(fragment.text);
+        this.#lists.addItem(fragment.text);
         break;
       case "listEnd":
-        this._lists.closeList();
+        this.#lists.closeList();
         break;
       default:
         // Table fragments never reach CommonMark: CommonMarkState never

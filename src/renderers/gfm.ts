@@ -20,11 +20,11 @@ import type { CommonMarkRendererConfig } from "./commonmark";
  * @public
  */
 export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
-  private _target: HTMLTarget;
-  private _config: GFMRendererConfig;
-  private _state: GFMState;
-  private _lists: ListStack;
-  private _table: {
+  #target: HTMLTarget;
+  #config: GFMRendererConfig;
+  #state: GFMState;
+  #lists: ListStack;
+  #table: {
     body: NodeId;
     aligns: Array<TableAlignment | null>;
     width: number;
@@ -36,24 +36,24 @@ export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
    * @param config - GFM rendering config.
    */
   constructor(target: HTMLTarget, config: GFMRendererConfig = {}) {
-    this._target = target;
-    this._config = config;
-    this._state = new GFMState((fragment) => this._applyFragment(fragment));
-    this._lists = new ListStack(target, true);
+    this.#target = target;
+    this.#config = config;
+    this.#state = new GFMState((fragment) => this.#applyFragment(fragment));
+    this.#lists = new ListStack(target, true);
   }
 
   /**
    * Target receiving committed output.
    */
   get target(): HTMLTarget {
-    return this._target;
+    return this.#target;
   }
 
   /**
    * Config applying to subsequent commits.
    */
   get config(): GFMRendererConfig {
-    return this._config;
+    return this.#config;
   }
 
   /**
@@ -62,7 +62,7 @@ export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
    * @param line - Next source line, without its line break.
    */
   writeLine(line: string): void {
-    this._target.batch(() => this._state.addLine(line));
+    this.#target.batch(() => this.#state.addLine(line));
   }
 
   /**
@@ -71,8 +71,8 @@ export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
    * @param lines - Next source lines, each without its line break.
    */
   writeLines(lines: string[]): void {
-    this._target.batch(() => {
-      for (const line of lines) this._state.addLine(line);
+    this.#target.batch(() => {
+      for (const line of lines) this.#state.addLine(line);
     });
   }
 
@@ -82,8 +82,8 @@ export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
    * @returns A promise that resolves once all output has landed in the target.
    */
   async flush(): Promise<void> {
-    this._target.batch(() => this._state.flush());
-    await this._target.flush();
+    this.#target.batch(() => this.#state.flush());
+    await this.#target.flush();
   }
 
   /**
@@ -92,31 +92,31 @@ export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
    * @param config - Next config.
    */
   setConfig(config: GFMRendererConfig): void {
-    this._config = config;
+    this.#config = config;
   }
 
-  private _applyFragment(fragment: ParseFragment): void {
+  #applyFragment(fragment: ParseFragment): void {
     switch (fragment.kind) {
       case "block":
-        renderLeafBlock(this._target, fragment.block, true);
+        renderLeafBlock(this.#target, fragment.block, true);
         break;
       case "listStart":
-        this._lists.openList(fragment.ordered);
+        this.#lists.openList(fragment.ordered);
         break;
       case "listItem":
-        this._lists.addItem(fragment.text);
+        this.#lists.addItem(fragment.text);
         break;
       case "listEnd":
-        this._lists.closeList();
+        this.#lists.closeList();
         break;
       case "tableHead":
-        this._applyTableHead(fragment.headLine, fragment.delimLine);
+        this.#applyTableHead(fragment.headLine, fragment.delimLine);
         break;
       case "tableRow":
-        this._applyTableRow(fragment.line);
+        this.#applyTableRow(fragment.line);
         break;
       case "tableEnd":
-        this._applyTableEnd();
+        this.#applyTableEnd();
         break;
     }
   }
@@ -127,8 +127,8 @@ export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
    * @param headLine - Raw header row line.
    * @param delimLine - Delimiter row line carrying column alignment.
    */
-  private _applyTableHead(headLine: string, delimLine: string): void {
-    const scope = this._target;
+  #applyTableHead(headLine: string, delimLine: string): void {
+    const scope = this.#target;
     const header = splitTableRow(headLine);
     const aligns = splitTableRow(delimLine).map(parseTableAlignment);
     const width = header.length;
@@ -141,7 +141,7 @@ export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
       appendInline(scope, cell, header[col] ?? "", true);
     }
     const body = scope.appendEmpty(table, "tbody");
-    this._table = { body, aligns, width };
+    this.#table = { body, aligns, width };
   }
 
   /**
@@ -149,10 +149,10 @@ export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
    *
    * @param line - Raw body row line.
    */
-  private _applyTableRow(line: string): void {
-    const table = this._table;
+  #applyTableRow(line: string): void {
+    const table = this.#table;
     if (table === null) return;
-    const scope = this._target;
+    const scope = this.#target;
     const cells = splitTableRow(line);
     const row = scope.appendEmpty(table.body, "tr");
     for (let col = 0; col < table.width; col++) {
@@ -169,8 +169,8 @@ export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
   /**
    * Close the open table.
    */
-  private _applyTableEnd(): void {
-    this._table = null;
+  #applyTableEnd(): void {
+    this.#table = null;
   }
 }
 

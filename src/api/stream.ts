@@ -29,7 +29,7 @@ import { MarkdownRenderer } from "./renderer";
  * @public
  */
 export class MarkdownStream<Config> extends WritableStream<string> {
-  private _renderer: MarkdownRenderer<Config>;
+  #renderer: MarkdownRenderer<Config>;
 
   /**
    * @param renderer - Line-consuming renderer holding its own target and
@@ -69,21 +69,21 @@ export class MarkdownStream<Config> extends WritableStream<string> {
         buffer = "";
       },
     });
-    this._renderer = renderer;
+    this.#renderer = renderer;
   }
 
   /**
    * Renderer this stream feeds lines to.
    */
   get renderer(): MarkdownRenderer<Config> {
-    return this._renderer;
+    return this.#renderer;
   }
 
   /**
    * Target the renderer commits to.
    */
   get target(): HTMLTarget {
-    return this._renderer.target;
+    return this.#renderer.target;
   }
 
   /**
@@ -94,6 +94,6 @@ export class MarkdownStream<Config> extends WritableStream<string> {
    * @param config - Next config.
    */
   setConfig(config: Config): void {
-    this._renderer.setConfig(config);
+    this.#renderer.setConfig(config);
   }
 }

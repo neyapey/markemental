@@ -21,17 +21,17 @@ interface OpenListFrame {
  * @internal
  */
 export class ListStack {
-  private _target: HTMLTarget;
-  private _gfm: boolean;
-  private _open: OpenListFrame[] = [];
+  #target: HTMLTarget;
+  #gfm: boolean;
+  #open: OpenListFrame[] = [];
 
   /**
    * @param target - Destination for committed lists.
    * @param gfm - Enable GFM-only inlines inside items.
    */
   constructor(target: HTMLTarget, gfm: boolean) {
-    this._target = target;
-    this._gfm = gfm;
+    this.#target = target;
+    this.#gfm = gfm;
   }
 
   /**
@@ -40,10 +40,10 @@ export class ListStack {
    * @param ordered - Whether the list is ordered (`ol`) or bullet (`ul`).
    */
   openList(ordered: boolean): void {
-    const top = this._open[this._open.length - 1];
+    const top = this.#open[this.#open.length - 1];
     const parent = top?.currentItem ?? null;
-    const list = this._target.appendEmpty(parent, ordered ? "ol" : "ul");
-    this._open.push({ id: list, currentItem: null });
+    const list = this.#target.appendEmpty(parent, ordered ? "ol" : "ul");
+    this.#open.push({ id: list, currentItem: null });
   }
 
   /**
@@ -52,9 +52,9 @@ export class ListStack {
    * @param text - Raw item text after the marker.
    */
   addItem(text: string): void {
-    const top = this._open[this._open.length - 1] as OpenListFrame;
-    const item = this._target.appendEmpty(top.id, "li");
-    appendInline(this._target, item, text, this._gfm);
+    const top = this.#open[this.#open.length - 1] as OpenListFrame;
+    const item = this.#target.appendEmpty(top.id, "li");
+    appendInline(this.#target, item, text, this.#gfm);
     top.currentItem = item;
   }
 
@@ -62,7 +62,7 @@ export class ListStack {
    * Close the innermost open list.
    */
   closeList(): void {
-    this._open.pop();
+    this.#open.pop();
   }
 }
 

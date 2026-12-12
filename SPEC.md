@@ -705,6 +705,9 @@ Further rules:
   object (`XOptions`); errors are `XError` carrying
   their context as fields; renderer configs are `<Name>
   RendererConfig` and OPTIONAL with empty defaults.
+  Private class members use `#` (runtime-enforced);
+  `protected` members keep the `_` prefix, since `#`
+  cannot cross the base/subclass boundary.
 
 ## 12. Conformance and testing
 

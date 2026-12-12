@@ -37,18 +37,18 @@ interface TargetEntry {
  * @internal
  */
 export class DOMTarget implements HTMLTarget {
-  private _container: DOMNodeLike;
-  private _doc: DOMDocumentLike;
-  private _entries = new Map<NodeId, TargetEntry>();
-  private _nextId = 0;
+  #container: DOMNodeLike;
+  #doc: DOMDocumentLike;
+  #entries = new Map<NodeId, TargetEntry>();
+  #nextId = 0;
 
   /**
    * @param targetNode - Container node receiving rendered output.
    * @param document - Document used to create nodes.
    */
   constructor(targetNode: DOMNodeLike, document: DOMDocumentLike) {
-    this._container = targetNode;
-    this._doc = document;
+    this.#container = targetNode;
+    this.#doc = document;
   }
 
   /**
@@ -61,8 +61,8 @@ export class DOMTarget implements HTMLTarget {
    * @returns Id addressing the new element.
    */
   append(parent: NodeId | null, tag: string, text: string, attrs: Record<string, string> = {}): NodeId {
-    const id = this._appendElement(parent, tag, attrs);
-    if (text !== "") this._appendText(id, text);
+    const id = this.#appendElement(parent, tag, attrs);
+    if (text !== "") this.#appendText(id, text);
     return id;
   }
 
@@ -75,7 +75,7 @@ export class DOMTarget implements HTMLTarget {
    * @returns Id addressing the new element.
    */
   appendEmpty(parent: NodeId | null, tag: string, attrs: Record<string, string> = {}): NodeId {
-    return this._appendElement(parent, tag, attrs);
+    return this.#appendElement(parent, tag, attrs);
   }
 
   /**
@@ -86,8 +86,8 @@ export class DOMTarget implements HTMLTarget {
    * @returns Id addressing the new text node.
    */
   appendText(parent: NodeId | null, text: string): NodeId {
-    if (parent !== null) this._must(parent);
-    return this._appendText(parent, text);
+    if (parent !== null) this.#must(parent);
+    return this.#appendText(parent, text);
   }
 
   /**
@@ -100,8 +100,8 @@ export class DOMTarget implements HTMLTarget {
    * @returns Id addressing the new element.
    */
   prepend(parent: NodeId, tag: string, text: string, attrs: Record<string, string> = {}): NodeId {
-    const id = this._prependElement(parent, tag, attrs);
-    if (text !== "") this._appendText(id, text);
+    const id = this.#prependElement(parent, tag, attrs);
+    if (text !== "") this.#appendText(id, text);
     return id;
   }
 
@@ -114,7 +114,7 @@ export class DOMTarget implements HTMLTarget {
    * @returns Id addressing the new element.
    */
   prependEmpty(parent: NodeId, tag: string, attrs: Record<string, string> = {}): NodeId {
-    return this._prependElement(parent, tag, attrs);
+    return this.#prependElement(parent, tag, attrs);
   }
 
   /**
@@ -127,8 +127,8 @@ export class DOMTarget implements HTMLTarget {
    * @returns Id addressing the replacement element.
    */
   replace(oldId: NodeId, tag: string, text: string, attrs: Record<string, string> = {}): NodeId {
-    const id = this._replaceWithEmpty(oldId, tag, attrs);
-    if (text !== "") this._appendText(id, text);
+    const id = this.#replaceWithEmpty(oldId, tag, attrs);
+    if (text !== "") this.#appendText(id, text);
     return id;
   }
 
@@ -141,7 +141,7 @@ export class DOMTarget implements HTMLTarget {
    * @returns Id addressing the replacement element.
    */
   replaceWithEmpty(oldId: NodeId, tag: string, attrs: Record<string, string> = {}): NodeId {
-    return this._replaceWithEmpty(oldId, tag, attrs);
+    return this.#replaceWithEmpty(oldId, tag, attrs);
   }
 
   /**
@@ -150,10 +150,10 @@ export class DOMTarget implements HTMLTarget {
    * @param id - Node to remove.
    */
   remove(id: NodeId): void {
-    const entry = this._must(id);
-    const attachTo = entry.parent === null ? this._container : this._must(entry.parent).node;
+    const entry = this.#must(id);
+    const attachTo = entry.parent === null ? this.#container : this.#must(entry.parent).node;
     attachTo.removeChild(entry.node);
-    this._retire(id);
+    this.#retire(id);
   }
 
   /**
@@ -172,66 +172,66 @@ export class DOMTarget implements HTMLTarget {
    */
   flush(): void {}
 
-  private _appendElement(parent: NodeId | null, tag: string, attrs: Record<string, string>): NodeId {
-    if (parent !== null) this._must(parent);
-    const node = this._doc.createElement(tag);
+  #appendElement(parent: NodeId | null, tag: string, attrs: Record<string, string>): NodeId {
+    if (parent !== null) this.#must(parent);
+    const node = this.#doc.createElement(tag);
     assertAttributesSupported(tag, node, attrs);
     for (const [name, value] of Object.entries(attrs)) node.setAttribute?.(name, value);
-    const attachTo = parent === null ? this._container : this._must(parent).node;
+    const attachTo = parent === null ? this.#container : this.#must(parent).node;
     attachTo.appendChild(node);
-    return this._store(node, parent);
+    return this.#store(node, parent);
   }
 
-  private _appendText(parent: NodeId | null, text: string): NodeId {
-    const node = this._doc.createTextNode(text);
-    const attachTo = parent === null ? this._container : this._must(parent).node;
+  #appendText(parent: NodeId | null, text: string): NodeId {
+    const node = this.#doc.createTextNode(text);
+    const attachTo = parent === null ? this.#container : this.#must(parent).node;
     attachTo.appendChild(node);
-    return this._store(node, parent);
+    return this.#store(node, parent);
   }
 
-  private _prependElement(parent: NodeId, tag: string, attrs: Record<string, string>): NodeId {
+  #prependElement(parent: NodeId, tag: string, attrs: Record<string, string>): NodeId {
     if ((parent as NodeId | null) === null) throw new TypeError("Cannot prepend to the top level: pass a node id");
-    const entry = this._must(parent);
-    const node = this._doc.createElement(tag);
+    const entry = this.#must(parent);
+    const node = this.#doc.createElement(tag);
     assertAttributesSupported(tag, node, attrs);
     for (const [name, value] of Object.entries(attrs)) node.setAttribute?.(name, value);
     const kids = entry.node.childNodes;
     entry.node.insertBefore(node, kids.length > 0 ? kids[0] : null);
-    return this._store(node, parent);
+    return this.#store(node, parent);
   }
 
-  private _replaceWithEmpty(oldId: NodeId, tag: string, attrs: Record<string, string>): NodeId {
-    const old = this._must(oldId);
-    const node = this._doc.createElement(tag);
+  #replaceWithEmpty(oldId: NodeId, tag: string, attrs: Record<string, string>): NodeId {
+    const old = this.#must(oldId);
+    const node = this.#doc.createElement(tag);
     assertAttributesSupported(tag, node, attrs);
     for (const [name, value] of Object.entries(attrs)) node.setAttribute?.(name, value);
-    const attachTo = old.parent === null ? this._container : this._must(old.parent).node;
+    const attachTo = old.parent === null ? this.#container : this.#must(old.parent).node;
     attachTo.replaceChild(node, old.node);
-    this._retire(oldId);
-    return this._store(node, old.parent);
+    this.#retire(oldId);
+    return this.#store(node, old.parent);
   }
 
-  private _must(id: NodeId): TargetEntry {
-    const entry = this._entries.get(id);
+  #must(id: NodeId): TargetEntry {
+    const entry = this.#entries.get(id);
     if (entry === undefined) throw new UnknownNodeError(id);
     return entry;
   }
 
-  private _store(node: DOMNodeLike, parent: NodeId | null): NodeId {
-    this._nextId += 1;
-    const id = `n${this._nextId}`;
-    this._entries.set(id, { node, parent, children: new Set() });
-    if (parent !== null) this._entries.get(parent)?.children.add(id);
+  #store(node: DOMNodeLike, parent: NodeId | null): NodeId {
+    this.#nextId += 1;
+    const id = `n${this.#nextId}`;
+    this.#entries.set(id, { node, parent, children: new Set() });
+    if (parent !== null) this.#entries.get(parent)?.children.add(id);
     return id;
   }
 
-  private _retire(id: NodeId): void {
-    const entry = this._entries.get(id);
+  #retire(id: NodeId): void {
+    const entry = this.#entries.get(id);
     if (entry === undefined) return;
-    for (const child of [...entry.children]) this._retire(child);
+    for (const child of [...entry.children]) this.#retire(child);
     if (entry.parent !== null) {
-      this._entries.get(entry.parent)?.children.delete(id);
+      this.#entries.get(entry.parent)?.children.delete(id);
     }
-    this._entries.delete(id);
+    this.#entries.delete(id);
   }
 }

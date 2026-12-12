@@ -15,56 +15,64 @@ import { chunkStream, makeTestDom, makeTestRaf, writeAll } from "./helpers";
 class BatchCountingTarget implements HTMLTarget {
   batches = 0;
 
-  constructor(private readonly inner: HTMLTarget) {}
+  #inner: HTMLTarget;
+
+  constructor(inner: HTMLTarget) {
+    this.#inner = inner;
+  }
 
   append(...args: Parameters<HTMLTarget["append"]>): NodeId {
-    return this.inner.append(...args);
+    return this.#inner.append(...args);
   }
 
   appendEmpty(...args: Parameters<HTMLTarget["appendEmpty"]>): NodeId {
-    return this.inner.appendEmpty(...args);
+    return this.#inner.appendEmpty(...args);
   }
 
   appendText(...args: Parameters<HTMLTarget["appendText"]>): NodeId {
-    return this.inner.appendText(...args);
+    return this.#inner.appendText(...args);
   }
 
   prepend(...args: Parameters<HTMLTarget["prepend"]>): NodeId {
-    return this.inner.prepend(...args);
+    return this.#inner.prepend(...args);
   }
 
   prependEmpty(...args: Parameters<HTMLTarget["prependEmpty"]>): NodeId {
-    return this.inner.prependEmpty(...args);
+    return this.#inner.prependEmpty(...args);
   }
 
   replace(...args: Parameters<HTMLTarget["replace"]>): NodeId {
-    return this.inner.replace(...args);
+    return this.#inner.replace(...args);
   }
 
   replaceWithEmpty(...args: Parameters<HTMLTarget["replaceWithEmpty"]>): NodeId {
-    return this.inner.replaceWithEmpty(...args);
+    return this.#inner.replaceWithEmpty(...args);
   }
 
   remove(...args: Parameters<HTMLTarget["remove"]>): void {
-    return this.inner.remove(...args);
+    return this.#inner.remove(...args);
   }
 
   batch<T>(fn: () => T): T {
     this.batches += 1;
-    return this.inner.batch(fn);
+    return this.#inner.batch(fn);
   }
 
   flush(...args: Parameters<HTMLTarget["flush"]>): void | Promise<void> {
-    return this.inner.flush(...args);
+    return this.#inner.flush(...args);
   }
 }
 
 /** Renderer that throws on one line, to pin the wedge contract. */
 class ThrowingRenderer implements MarkdownRenderer<Record<string, never>> {
-  constructor(private readonly _target: HTMLTarget) {}
+  #target: HTMLTarget;
+
+  constructor(target: HTMLTarget) {
+    this.#target = target;
+  }
 
   get target(): HTMLTarget {
-    return this._target;
+    return this.#target;
   }
 
   get config(): Record<string, never> {
@@ -80,7 +88,7 @@ class ThrowingRenderer implements MarkdownRenderer<Record<string, never>> {
   }
 
   async flush(): Promise<void> {
-    await this._target.flush();
+    await this.#target.flush();
   }
 
   setConfig(_config: Record<string, never>): void {}
