@@ -1,10 +1,11 @@
 /**
- * Runtime-aware utilities. Each prefers a native built-in when one is
- * available and falls back to a bundled implementation with identical
- * output otherwise.
+ * Shared runtime infrastructure.
  *
  * @remarks
- * Kept in one file while small; split when a utility outgrows it.
+ * Runtime detection for the smart utilities. Role-specific helpers live
+ * next to the contracts they serve (`targets/utils`, and
+ * `renderers/utils` once renderer helpers exist) for third-party
+ * implementers.
  */
 
 /**
@@ -43,34 +44,4 @@ export function getRuntime(): RuntimeKind {
   if (typeof host.process?.versions?.node === "string") return "node";
   if (host.window !== undefined || host.document !== undefined) return "browser";
   return "unknown";
-}
-
-/**
- * Escape text for insertion into HTML.
- *
- * @remarks
- * Handy for custom `HTMLTarget` implementations that serialize collected
- * nodes to strings. Consult the full documentation for more details.
- *
- * @param text - Raw text to escape.
- * @returns The escaped text.
- *
- * @example
- * ```ts
- * escapeHTML(`<a href="x&y">`) // "&lt;a href=&quot;x&amp;y&quot;&gt;"
- * ```
- *
- * @public
- */
-export function escapeHTML(text: string): string {
-  const bun = (globalThis as unknown as { Bun?: { escapeHTML?: unknown } }).Bun;
-  if (typeof bun?.escapeHTML === "function") {
-    return (bun.escapeHTML as (value: string) => string)(text);
-  }
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#x27;");
 }

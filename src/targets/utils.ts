@@ -1,4 +1,43 @@
+/**
+ * Utilities for third-party target implementers.
+ *
+ * @remarks
+ * Helpers shared by custom `HTMLTarget` implementations, kept next to
+ * the contract they serve. Renderer-side helpers will live in
+ * `renderers/utils` once the first one exists.
+ */
+
 import { HTMLTarget, NodeId } from "../api/target";
+
+/**
+ * Escape text for insertion into HTML.
+ *
+ * @remarks
+ * Handy for custom `HTMLTarget` implementations that serialize collected
+ * nodes to strings. Consult the full documentation for more details.
+ *
+ * @param text - Raw text to escape.
+ * @returns The escaped text.
+ *
+ * @example
+ * ```ts
+ * escapeHTML(`<a href="x&y">`) // "&lt;a href=&quot;x&amp;y&quot;&gt;"
+ * ```
+ *
+ * @public
+ */
+export function escapeHTML(text: string): string {
+  const bun = (globalThis as unknown as { Bun?: { escapeHTML?: unknown } }).Bun;
+  if (typeof bun?.escapeHTML === "function") {
+    return (bun.escapeHTML as (value: string) => string)(text);
+  }
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#x27;");
+}
 
 /**
  * Append several bare elements of one tag under a parent.

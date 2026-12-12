@@ -23,7 +23,7 @@ export { MarkdownStream } from "./api/stream";
 // caller needs to provide a compatible DOM.
 export type { DOMDocumentLike, DOMNodeLike, RAF } from "./targets/dom-shim";
 export { createDOMTarget, type DOMTargetOptions } from "./targets/create-dom-target";
-export { appendMany } from "./targets/helpers";
+export { appendMany, escapeHTML } from "./targets/utils";
 
 // Built-in renderers, one per flavor.
 export { GFMRenderer, type GFMRendererConfig } from "./renderers/gfm";
@@ -34,4 +34,4 @@ export { createGFMStream, type GFMStreamOptions } from "./streams/gfm-stream";
 export { createCommonMarkStream, type CommonMarkStreamOptions } from "./streams/commonmark-stream";
 
 // Runtime-aware utilities.
-export { escapeHTML, getRuntime, type RuntimeKind } from "./utils";
+export { getRuntime, type RuntimeKind } from "./utils";

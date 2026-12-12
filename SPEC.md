@@ -694,8 +694,14 @@ Further rules:
 - Layout: `api/<name>.ts` holds one main contract
   (`target`, `renderer`, `stream`); the plural
   directories hold what implements or composes it
-  (`targets/`, `renderers/`, `streams/`); `utils.ts`
-  holds runtime-aware helpers.
+  (`targets/`, `renderers/`, `streams/`); top-level
+  `utils.ts` holds shared runtime infrastructure.
+- Utilities are organized by consumer, for third-party
+  implementers rather than end users: target helpers
+  live in `targets/utils.ts`; renderer helpers will
+  live in `renderers/utils.ts` once the first one
+  exists (no renderer utility has been needed yet, so
+  the module does not exist).
 - Public modules sit at the top of each directory;
   private ones live in `internal/` and MUST NOT be
   exported from the barrel. Internal modules MAY import
