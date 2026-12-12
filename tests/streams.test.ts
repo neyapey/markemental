@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  CommonMarkRenderer,
   GFMRenderer,
   MarkdownStream,
   createCommonMarkStream,
@@ -383,6 +384,22 @@ describe("batched line delivery", () => {
     await expect(writer.write("a\nboom\nc\n")).rejects.toThrow("boom");
     await expect(writer.write("d\n")).rejects.toThrow("boom");
     writer.releaseLock();
+  });
+});
+
+describe("renderer flush", () => {
+  it("never duplicates output when flushed twice", async () => {
+    for (const Renderer of [GFMRenderer, CommonMarkRenderer] as const) {
+      const { document, target, html } = makeTestDom();
+      const renderer = new Renderer(createDOMTarget({ document, container: target }));
+      renderer.writeLines(["# t", "", "- a", "- b"]);
+      await renderer.flush();
+      const once = html();
+      expect(once).toContain("<h1>t</h1>");
+      expect(once).toContain("<li>b</li>");
+      await renderer.flush();
+      expect(html()).toBe(once);
+    }
   });
 });
 

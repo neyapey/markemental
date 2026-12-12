@@ -258,6 +258,23 @@ describe("animated DOMTarget", () => {
     await target.flush();
   });
 
+  it("treats the twin as bare-plus-text", async () => {
+    const { document, container } = makeTestDocument();
+    const first = container();
+    const second = container();
+    const { raf, runFrames } = makeTestRaf();
+    const a = createDOMTarget({ document, container: first.node, raf });
+    const b = createDOMTarget({ document, container: second.node, raf });
+    a.append(null, "p", "x", { class: "twin" });
+    const p = b.appendEmpty(null, "p", { class: "twin" });
+    b.appendText(p, "x");
+    runFrames();
+    expect(first.html()).toBe(second.html());
+    expect(first.html()).toBe('<p class="twin">x</p>');
+    await a.flush();
+    await b.flush();
+  });
+
   it("lets fresh ids parent immediately", async () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
@@ -400,11 +417,12 @@ describe("appendMany", () => {
     );
   });
 
-  it("appends nothing for zero count", async () => {
+  it("appends nothing for zero or negative counts", async () => {
     const { document, container } = makeTestDocument();
     const { node, html } = container();
     const target = createDOMTarget({ document, container: node });
     expect(appendMany(target, null, "td", 0)).toEqual([]);
+    expect(appendMany(target, null, "td", -3)).toEqual([]);
     await target.flush();
     expect(html()).toBe("");
   });
