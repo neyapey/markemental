@@ -133,8 +133,8 @@ Single-line list items with basic indented nesting, single-paragraph quotes, and
 
 - [x] Github repo and npm package
 - [x] project architecture
-- [ ] (in progress) MVP
-- [ ] Full CommonMark implementation
+- [x] MVP
+- [ ] (in progress) Full CommonMark implementation
 - [ ] Full GFM implementation
 - [ ] Integrated sanitizer
 - [ ] Server-side rendering support
