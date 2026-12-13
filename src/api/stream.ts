@@ -2,6 +2,16 @@ import { HTMLTarget } from "./target";
 import { MarkdownRenderer } from "./renderer";
 
 /**
+ * Strip one trailing carriage return from a line, normalizing CRLF endings.
+ *
+ * @param line - Line without its line feed.
+ * @returns The line without a trailing `\r`.
+ */
+function stripCarriageReturn(line: string): string {
+  return line.endsWith("\r") ? line.slice(0, -1) : line;
+}
+
+/**
  * Incremental markdown stream: a `WritableStream` of markdown text.
  *
  * @remarks
@@ -48,7 +58,7 @@ export class MarkdownStream<Config> extends WritableStream<string> {
         let rest = buffer;
         let at = rest.indexOf("\n");
         while (at !== -1) {
-          lines.push(rest.slice(0, at).replace(/\r$/, ""));
+          lines.push(stripCarriageReturn(rest.slice(0, at)));
           rest = rest.slice(at + 1);
           at = rest.indexOf("\n");
         }
@@ -59,7 +69,7 @@ export class MarkdownStream<Config> extends WritableStream<string> {
       },
       close: () => {
         if (buffer !== "") {
-          const rest = buffer.replace(/\r$/, "");
+          const rest = stripCarriageReturn(buffer);
           buffer = "";
           renderer.writeLine(rest);
         }

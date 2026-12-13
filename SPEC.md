@@ -260,22 +260,25 @@ visible to coalescing targets — speculation buys earlier
 first paint on synchronous targets at the cost of the
 retracted calls when wrong, and buys nothing under
 batched targets, where corrections coalesce invisibly.
-The built-in renderers hold back instead of speculating;
-speculation is an opt-in strategy for custom renderers,
-not the default.
+The built-in renderers hold back open blocks (§7.3) and
+correct two bounded cases in place: tight lists replay
+loose, and blocks with unresolved references re-resolve
+when definitions arrive. Wider speculation stays an
+opt-in strategy for custom renderers, not the default.
 
 ### 4.7 Sanitization duty
 
 Sanitization is the renderer's job: anything untrusted
 passed through — raw HTML, link and image targets — MUST
 be filtered before calling the target, which never filters
-(§3.8). Current status, stated honestly: the built-in
-renderers do NOT yet filter. Link and image targets pass
-through raw (`javascript:` URLs reach the target today),
-and raw HTML stays literal (§7.4) rather than passing
-through at all. Wiring real filtering is the
-integrated-sanitizer roadmap item; until then, no built-in
-output path may be described as safe.
+(§3.8). Current status, stated honestly: link and image
+targets pass through an allowlist (`http:`, `https:`,
+schemeless paths, queries, and fragments — §7.6), with
+other schemes staying literal; raw HTML is escaped
+(§7.7) rather than passing through at all. Full
+filtering — HTML passthrough plus further schemes — is
+the integrated-sanitizer roadmap item; until then, no
+built-in output path may be described as safe.
 
 ### 4.8 Third-party renderer checklist
 
@@ -361,10 +364,11 @@ CommonMark and GFM are standalone implementations: neither
 renderer extends the other, and neither parser state extends
 the other (`CommonMarkState` extends only the shared
 `BlockParserState` base; `GFMState` likewise). Flavors share
-internal helpers through composition only (`ListStack`,
-`renderLeafBlock`, inline and block matchers). A new flavor
-MUST follow the same shape: its own renderer plus its own
-state, reusing helpers without inheriting flavor code.
+internal helpers through composition only
+(`FragmentApplier`, block and inline matchers, text
+helpers). A new flavor MUST follow the same shape: its
+own renderer plus its own state, reusing helpers without
+inheriting flavor code.
 
 ### 6.2 Flavor delta
 
@@ -402,158 +406,199 @@ extending them.
 - `BlockParserState` is the shared base. `CommonMarkState`
   inherits it unchanged; `GFMState` adds tables and
   nothing else.
-- Base precedence per line: open fence first, then open
-  lists, then the open quote, then classification of lines
-  that continue no open context.
-- GFM precedence per line: open fence, open table, open
-  lists, open quote, pending header candidate, then
-  classification.
-- Classification order for a fresh line: blank, fence
-  opener, heading or rule, quote opener, list item, pipe
-  line (GFM only — CommonMark treats it as paragraph
-  text), otherwise paragraph text. Order matters: `- - -`
-  at top level is a rule, not a list, because rules are
-  tested first.
-- Inside open lists, item-shaped lines are items even
-  when rule-shaped (`- - -` becomes an item), because
-  list consumption runs before classification.
+- The state holds a container stack (quotes, lists with
+  their items), at most one open leaf (paragraph, code,
+  fence, or reference candidate), and defined references.
+- Base precedence per line: an open fence consumes the
+  line first; otherwise open containers match outer to
+  inner, then a blank remainder takes the blank path, an
+  unmatched remainder either continues the open paragraph
+  lazily or closes and reprocesses, and a fully matched
+  remainder opens blocks.
+- GFM precedence per line: an open fence, then an open
+  table row, then the base order, with a pending header
+  candidate decided before classification.
+- Classification order for a fresh remainder: quote
+  opener, ATX heading, fence opener, setext underline by
+  an open paragraph, rule, list item, reference start,
+  indented code, otherwise paragraph text. Table syntax
+  (GFM only) diverts before paragraph text; CommonMark
+  treats it as paragraph text. Order matters: `- - -`
+  is a rule, not a list, because rules are tested first.
+- Sibling items resolve during container matching, so a
+  same-list marker reopens the item whatever follows it;
+  deeper same-list markers nest instead (§7.5).
 
 ### 7.2 Fragments
 
 The parser emits structural pieces in document order:
 
-- Whole leaf blocks (headings, paragraphs, fences,
-  quotes, rules) arrive as single `block` fragments once
-  complete.
-- Lists stream: `listStart`, one `listItem` per item,
-  `listEnd`. Tables stream the same way (`tableHead`,
-  `tableRow`, `tableEnd`), but only the GFM state emits
-  those; the CommonMark state never does.
-- Fragments carry parsed content, not source: list items
-  carry marker-stripped text, table fragments carry raw
-  row lines, leaf blocks carry `Block` values (§7.3).
+- Whole leaf blocks (paragraphs, headings, fences, code,
+  rules) arrive as single `block` fragments once
+  complete, carrying parsed `Block` values, not source.
+- Containers stream: `quoteStart` / `quoteEnd`,
+  `listStart` (ordered-ness and start number) /
+  `listEnd`, one `itemStart` / `itemEnd` per item.
+- `listLoose` flips the innermost open list from tight
+  to loose. Sibling flips emit after the old item
+  closes, so the flipping list itself is on top; new
+  block flips emit with the open item on top.
+- `refDef` announces a reference label (first definition
+  wins); blocks rendered before it re-resolve.
+- Tables stream the same way (`tableHead`, `tableRow`,
+  `tableEnd`), but only the GFM state emits those; the
+  CommonMark state never does.
 
 ### 7.3 Buffering and holdback
 
-- The state buffers lines in `_pending` plus at most one
-  open fence, one open quote, one header candidate (GFM),
-  and the list stack.
-- Holdback property: the trailing block is NEVER committed
-  before more input arrives or the stream flushes — for
-  every block kind, including already-closed fences. On
-  each line, complete leading blocks emit and exactly the
-  trailing block's lines stay buffered (sliced by its
-  `sourceLineCount`); separator blanks are trimmed first,
-  and anything ending inside an unclosed fence stays
-  buffered whole.
-- Context switches flush pending blocks WITHOUT holdback
-  (`_takeAll`): a fence opener, a heading or rule line, a
-  quote opener, a list item, or (GFM) a pipe line commits
-  everything buffered so far.
-- Table candidacy (GFM): a pipe line becomes the header
-  candidate after flushing pending blocks. A delimiter
-  next line opens the table; any other next line returns
-  the candidate to the buffer (where it may merge into a
-  paragraph) and classifies the current line normally.
-- An open table consumes pipe lines as rows; a blank line
-  or a line without a pipe closes it and reprocesses the
-  line. A blank line likewise closes the whole list stack.
-- `flush` closes every open context in order — pending
-  candidate back to the buffer, open table, open lists,
-  open quote back to the buffer, open fence back to the
-  buffer — then emits all remaining blocks.
-  An unclosed fence at flush renders as a fence with the
-  content seen so far. A lone trailing pipe line renders
-  as paragraph text.
+- Open leaves hold back: paragraph, indented code, and
+  fence text never render before the leaf completes,
+  and open containers never render their close before
+  it arrives.
+- Complete atomic blocks commit on their completing
+  line: ATX headings, rules, setext headings once the
+  underline arrives, and fences once closed. Only
+  blocks that can still grow hold back, so finished
+  blocks paint as they arrive.
+- Two bounded corrections replay committed output in
+  place (§4.6): a list committed tight replays loose
+  when `listLoose` arrives, and blocks rendered with
+  unresolved references re-resolve when `refDef`
+  arrives. Final output always equals a non-streaming
+  render: chunking changes timing, never content (§12).
+- A blank line closes open leaves, ends quotes it does
+  not reach, and spares lists: items stay open and
+  note the blank for looseness, while an item still
+  empty strands as abandoned, rejoinable only by a
+  sibling marker.
+- `flush` closes every open context in order — open
+  leaf, then open containers innermost out — and
+  settles the target. An unclosed fence at flush
+  renders as a fence with the content seen so far.
+  Under GFM, a pending header candidate falls back to
+  paragraph text and an open table closes first.
 
 ### 7.4 Leaf block rules
 
-`splitBlocks` sees only headings, paragraphs, fences,
-quotes, and rules: tables and lists divert into streaming
-fragments upstream and never reach it. Paragraphs absorb
-lines until a blank line, fence, heading, rule, or quote.
-Parsed blocks carry marker-stripped content lines plus
-the source line count the holdback is sliced by.
-
-- Headings: 1–6 `#` followed by whitespace (or end of
-  line); a closing hash run is stripped. Seven or more
-  hashes, or `#` without a following space, is paragraph
-  text.
+- ATX headings: 1–6 `#` with up to 3 columns indent,
+  followed by whitespace or end of line; a closing
+  hash run preceded by whitespace is stripped. Seven
+  or more hashes, or `#` without a following space,
+  is paragraph text.
+- Setext headings: a `=` (level 1) or `-` (level 2)
+  underline converts the open paragraph; without one
+  it is paragraph text, and `-` lines that also rule
+  or list take those shapes first (§7.1).
 - Rules: three or more of one of `*`, `-`, `_`, with
-  optional spaces, on a trimmed line.
-- Fences: an opener is a run of 3+ backticks or tildes
-  plus an info string; an info string containing a
-  backtick matches neither marker (stricter than
-  CommonMark for tilde fences). A line closes the fence
-  when it is a same-character run at least as long;
-  trailing info on the closing line is ignored. A
-  different marker or a shorter run is fence content,
-  not a close.
-- Quotes: `>` plus one optional space; consecutive quote
-  lines merge into one block. A non-quote line closes the
-  quote: there is no lazy continuation.
-- Paragraph lines are raw (no marker stripping).
+  only spaces and tabs around, up to 3 indent.
+- Fences: an opener is 3+ backticks or tildes with up
+  to 3 indent; a backtick info string holding a
+  backtick matches nothing. Content strips up to the
+  opener's indent. A closer is a same-character run at
+  least as long with only trailing whitespace.
+  Unclosed fences end at the container or document
+  end; unmatched lines never continue a fence lazily.
+- Indented code: 4+ columns where no paragraph is
+  open; blank lines inside join the block (trailing
+  ones drop); a line under 4 columns ends it.
+- Paragraphs absorb text lines until a blank line, an
+  interrupting block, or container end. A plain line
+  that matches no opener continues the open paragraph
+  even across unmatched containers (lazy), unless the
+  line is blank, indented code, or opens a fence,
+  heading, rule, quote, or list item.
+- Reference definitions: `[label]:`, a destination
+  (`<...>` or bare), and an optional title on
+  following lines with no blank between; the first
+  definition of a label wins and emits `refDef`.
+  Failed candidates fall back to paragraph text.
+- There are no HTML blocks: tag-looking lines are
+  paragraph text (§7.7).
 
 Output mapping: heading → `h1`–`h6`, paragraph → `p`,
-fence → `pre` > `code` (plus `language-<info>` class when
-present), quote → `blockquote` > single `p`, rule → `hr`.
+fence and code → `pre` > `code` (plus
+`language-<info>` on fenced code when present),
+rule → `hr`.
 
-### 7.5 List rules
+### 7.5 Container rules
 
-- Markers: bullets `-`, `*`, `+`, or ordered `<digits>.`
-  / `<digits>)`, each requiring whitespace after the
-  marker. Indent is the leading-whitespace count (tabs
-  count as one character each).
-- Nesting follows an indent stack: a shallower indent
-  pops to its level, the same indent with the same
-  ordered-ness appends a sibling item, the same indent
-  with different ordered-ness closes and reopens the
-  list, and anything deeper — including an indent
-  between two open levels — nests under the latest item.
-- Items are single-line: any non-item line closes the
-  whole stack, and a blank line ends the list (a later
-  item starts a new list). Multi-paragraph items do not
-  exist yet.
-- Ordered lists render as `ol` from 1 regardless of the
-  written marker or number; bullets render as `ul`.
+- Quotes: up to 3 columns indent, `>` plus one optional
+  space column. Quote lines merge; a line without the
+  marker ends the quote unless it lazily continues the
+  open paragraph (§7.4). A blank line without the
+  marker ends the quote; one with it ends only the
+  paragraph. Quotes render as `blockquote`.
+- List markers: bullets `-`, `+`, `*`, or 1–9 digits
+  with `.` / `)`, up to 3 indent, followed by
+  whitespace or end of line. Item content indents past
+  the marker: marker width plus following spaces (1–4;
+  5+ or end of line starts one past the marker).
+- Nesting: a same-type marker opens a sibling when its
+  item is unmatched, whatever the marker indent; when
+  the item matched, the marker nests a new list.
+- Interruption: a fresh bullet always interrupts a
+  paragraph; a fresh ordered marker only from 1; an
+  empty item or a non-1 ordered marker never does.
+  These guards apply at the paragraph's own level:
+  past unmatched containers every marker starts
+  fresh.
+- An empty item holds no leaf; content at its indent
+  still joins it until a blank strands it (§7.3).
+- A list is loose when a blank separates two of its
+  blocks: sibling items across a blank, or a second
+  block after a blank inside one item. Loose items
+  wrap paragraphs in `p`; tight items keep them bare.
+  Ordered lists carry `start` when it is not 1.
 
 ### 7.6 Inline rules
 
-Inline parsing runs per content line; no construct spans
-lines. Per position, in order: escapes first, then code
-spans, images, links, autolinks, and emphasis, with
-unmatched syntax staying literal.
+Inline parsing runs over each block's joined lines, so
+constructs may span line endings. Per position, in
+order: backslash escapes, code spans, emphasis runs
+(recorded, resolved after links), brackets, autolinks,
+entities, and breaks, with unmatched syntax staying
+literal.
 
 - Escapes: backslash plus ASCII punctuation yields the
-  punctuation; a backslash before anything else stays
-  literal.
+  punctuation; before a line ending it yields a hard
+  break; otherwise the backslash stays literal.
+- Entities: named references from the HTML tables plus
+  decimal and hexadecimal numeric references, each
+  requiring `;`. Unknown names stay literal.
 - Code spans: equal-length backtick runs delimit raw
-  content (no escapes or emphasis inside). Unmatched runs
+  content (no escapes or emphasis inside); line endings
+  fold to spaces, and one surrounding space pair strips
+  when the content is not all spaces. Unmatched runs
   stay literal.
-- Links: `[label](href)`, `[label](<href>)`, and
-  `[label](href "title")`; the title is parsed and then
-  dropped. Labels containing `[` or a line break do not
-  match; matching labels parse inline otherwise
-  (emphasis and code spans, never nested links). Empty
-  targets stay literal.
-- Images: `![label](href)` with a non-empty href; `alt`
-  is the raw label. Empty hrefs stay literal.
-- Autolinks: `<scheme:rest>` where the scheme is a letter
-  followed by letters, digits, `+`, `.`, or `-`, and the
-  rest has no `<>` or whitespace. Anything else in angle
-  brackets stays literal: raw HTML is not recognized.
-- Emphasis: `**` / `__` strong, `*` / `_` emphasis, and
-  (GFM only) `~~` strikethrough. Single `_` honors word
-  boundaries on both edges: an opener after, or a closer
-  before, an alphanumeric stays literal. `__` skips only
-  closers before an alphanumeric; its opener is
-  unguarded. `*`, `**`, and `~~` have no word rules at
-  all, which diverges from CommonMark flanking (`a*b*c`
-  and `a__b__` emphasize here). Empty content and
+- Emphasis: `*`/`**` and `_`/`__` (plus GFM `~~`) by
+  CommonMark flanking: `*` opens left-flanking and
+  closes right-flanking; `_` additionally refuses
+  intra-word openers and closers; odd matches (a
+  both-flanking run with lengths summing to a multiple
+  of 3) never form. Runs resolve inside out;
   unmatched markers stay literal.
-- Hard breaks: two trailing spaces emit `br`, in
-  paragraph lines only. Headings, quotes, and list items
-  join or keep lines without break processing.
+- Links: `[text](dest)`, `[text](<dest>)`, and titled
+  forms; reference `[text][label]`, collapsed
+  `[text][]`, and shortcut `[text]` against §7.4
+  definitions. Links never nest; images may contain
+  them. A link whose label is undefined stays literal
+  and re-resolves if its definition arrives later
+  (§7.3). Destinations allow only `http:`, `https:`,
+  and schemeless paths, queries, and fragments; other
+  schemes keep their children without the anchor
+  (§7.7).
+- Images: `![alt](dest)` forms matching links; `alt`
+  is the plain label text. The destination allowlist
+  matches links; disallowed images keep their alt
+  text.
+- Autolinks: `<scheme:...>` (2–32 character scheme)
+  links for `http:` and `https:`; email `<user@host>`
+  forms and anything else in angle brackets stay
+  literal (§7.7).
+- Breaks: two trailing spaces or a backslash before a
+  line ending emits `br`; other line endings emit a
+  soft break (newline). Headings strip trailing
+  spaces without break processing.
 
 ### 7.7 Known gaps
 
@@ -561,21 +606,23 @@ The following are specified current behavior, not bugs
 to fix ad hoc. Each is future work with the exact rule
 to replace:
 
-- Setext headings are not recognized: `para` + `---`
-  yields a paragraph plus a rule, and `===` joins or
-  forms paragraph text.
+- Raw HTML is escaped, never passed through: tag
+  shapes in any position stay literal text, so HTML
+  blocks and inline tags never form and tag content
+  stays parsable. Entities still decode in text. The
+  spec conformance suite pins the 72 affected examples
+  (§12); they leave the pin list as support lands with
+  the integrated sanitizer (§13).
+- Link destinations allow only `http:`, `https:`, and
+  schemeless paths, queries, and fragments; `mailto:`
+  and other schemes stay literal (§7.6). The suite
+  pins the 7 affected examples (§12); more schemes
+  come with the integrated sanitizer (§13).
 - Under GFM, a pipe line after paragraph text commits
   the paragraph first, so a delimiter-less pipe line
   splits rather than joins the paragraph (CommonMark
   joins them correctly).
-- `*`/`**` (and the `__` opener) ignore word
-  boundaries (§7.6); full flanking rules are future
-  work.
-- No lazy continuation for quotes or lists; no
-  multi-paragraph quotes or items.
-- No task lists, bare-URL autolinking, footnotes, or
-  raw HTML passthrough (see also the README MVP
-  limitations, which track user-visible scope).
+- No task lists, bare-URL autolinking, or footnotes.
 - Link and image targets are unsanitized (§4.7).
 
 ## 8. DOM targets
@@ -735,9 +782,14 @@ Further rules:
   split lines, from whole-document chunks down to
   single-line writes.
 - Parser changes MUST preserve the holdback property
-  (§7.3): the trailing block is never committed before
-  more input or `flush`. Assert it with mid-stream HTML
-  reads, not just final output.
+  (§7.3): open blocks never commit before more input
+  or `flush`, while complete atomic blocks commit on
+  arrival. Assert it with mid-stream HTML reads, not
+  just final output.
+- CommonMark conformance: `tests/spec-conformance`
+  runs the 652 spec examples under whole, per-line,
+  and split writes. Raw-HTML deviations stay pinned
+  (§7.7); the suite fails if a pin starts matching.
 - No test may depend on post-throw output shape, only
   on the wedge (§5.4).
 
@@ -775,9 +827,11 @@ Open — needs design plus pilots before finalizing:
   rules piloted against real constructs (spoiler,
   accordion) — hooks alone cannot add syntax.
 - Integrated sanitizer: helper-first, then wired
-  into the built-ins (§4.7).
-- Full CommonMark / GFM coverage, closing the §7.7
-  gaps in sliceable pieces.
+  into the built-ins (§4.7), covering raw HTML
+  passthrough and further link schemes (§7.7).
+- Full GFM coverage, closing the remaining §7.7
+  gaps in sliceable pieces. CommonMark coverage has
+  landed; raw HTML stays a gap.
 
 Roadmap tracking lives in README; this section
 records the API-relevant state, not the schedule.

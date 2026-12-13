@@ -15,8 +15,8 @@ describe("commonmark blocks", () => {
     await expect(render("###### Six\n")).resolves.toBe("<h6>Six</h6>");
   });
 
-  it("joins paragraph lines with spaces", async () => {
-    await expect(render("hello\nworld\n")).resolves.toBe("<p>hello world</p>");
+  it("joins paragraph lines with soft breaks", async () => {
+    await expect(render("hello\nworld\n")).resolves.toBe("<p>hello\nworld</p>");
   });
 
   it("turns two trailing spaces into hard breaks", async () => {
@@ -43,7 +43,7 @@ describe("commonmark blocks", () => {
   });
 
   it("renders multi-line quotes", async () => {
-    await expect(render("> quote\n> more\n")).resolves.toBe("<blockquote><p>quote more</p></blockquote>");
+    await expect(render("> quote\n> more\n")).resolves.toBe("<blockquote>\n<p>quote\nmore</p></blockquote>");
   });
 
   it("renders thematic breaks", async () => {
@@ -94,6 +94,38 @@ describe("commonmark inlines", () => {
 
   it("honors backslash escapes", async () => {
     await expect(render("\\*literal\\*\n")).resolves.toBe("<p>*literal*</p>");
+  });
+});
+
+describe("link destination allowlist", () => {
+  it("links http, https, paths, queries, and fragments", async () => {
+    await expect(render("[a](http://x.y)\n")).resolves.toBe('<p><a href="http://x.y">a</a></p>');
+    await expect(render("[a](https://x.y)\n")).resolves.toBe('<p><a href="https://x.y">a</a></p>');
+    await expect(render("[a](HTTPS://x.y)\n")).resolves.toBe('<p><a href="HTTPS://x.y">a</a></p>');
+    await expect(render("[a](/abs/path)\n")).resolves.toBe('<p><a href="/abs/path">a</a></p>');
+    await expect(render("[a](rel/path)\n")).resolves.toBe('<p><a href="rel/path">a</a></p>');
+    await expect(render("[a](#frag)\n")).resolves.toBe('<p><a href="#frag">a</a></p>');
+    await expect(render("[a](?q=1)\n")).resolves.toBe('<p><a href="?q=1">a</a></p>');
+    await expect(render("![a](/pic.png)\n")).resolves.toContain('src="/pic.png"');
+  });
+
+  it("keeps disallowed destinations literal", async () => {
+    await expect(render("[a](javascript:alert(1))\n")).resolves.toBe("<p>a</p>");
+    await expect(render("[a](JAVASCRIPT:alert(1))\n")).resolves.toBe("<p>a</p>");
+    await expect(render("[a](data:text/html,x)\n")).resolves.toBe("<p>a</p>");
+    await expect(render("[a](foo:bar)\n")).resolves.toBe("<p>a</p>");
+    await expect(render("![a](javascript:alert(1))\n")).resolves.toBe("<p>a</p>");
+    await expect(render("<irc://x.y/z>\n")).resolves.toBe("<p>&lt;irc://x.y/z&gt;</p>");
+  });
+
+  it("catches encoded schemes", async () => {
+    await expect(render("[a](javascript&colon;alert(1))\n")).resolves.toBe("<p>a</p>");
+    await expect(render("[a](&#106;avascript:alert(1))\n")).resolves.toBe("<p>a</p>");
+    // A tab inside the scheme encodes instead of parsing as one: the
+    // browser reads a relative path, never script.
+    await expect(render("[a](<java\tscript:alert(1)>)\n")).resolves.toBe(
+      '<p><a href="java%09script:alert(1)">a</a></p>',
+    );
   });
 });
 

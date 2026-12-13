@@ -151,11 +151,11 @@ describe("stream lifecycle", () => {
     const stream = createGFMStream({ container: target, document });
     const writer = stream.getWriter();
     await writer.write("# a\n\n# b\n\npartial");
-    expect(html()).toBe("<h1>a</h1>");
+    expect(html()).toBe("<h1>a</h1><h1>b</h1>");
     await writer.abort(new Error("stop"));
     await expect(writer.closed).rejects.toThrow("stop");
     writer.releaseLock();
-    expect(html()).toBe("<h1>a</h1>");
+    expect(html()).toBe("<h1>a</h1><h1>b</h1>");
   });
 
   it("rejects non-string chunks", async () => {
@@ -169,14 +169,14 @@ describe("stream lifecycle", () => {
 });
 
 describe("incremental rendering", () => {
-  it("renders complete blocks per write and holds back the trailing block", async () => {
+  it("renders complete blocks per write and holds back the partial line", async () => {
     const { document, target, html } = makeTestDom();
     const stream = createGFMStream({ container: target, document });
     const writer = stream.getWriter();
     await writer.write("# a\n\n# b\n\n# ");
-    expect(html()).toBe("<h1>a</h1>");
-    await writer.write("c\n");
     expect(html()).toBe("<h1>a</h1><h1>b</h1>");
+    await writer.write("c\n");
+    expect(html()).toBe("<h1>a</h1><h1>b</h1><h1>c</h1>");
     await writer.close();
     writer.releaseLock();
     expect(html()).toBe("<h1>a</h1><h1>b</h1><h1>c</h1>");
@@ -257,10 +257,10 @@ describe("incremental tables", () => {
     await writer.write("| a | b |\n|---|---|\n| 1 | 2 |\n");
     expect(html()).toBe("");
     await writer.write("\ntail\n");
-    expect(html()).toBe("<p>| a | b | |---|---| | 1 | 2 |</p>");
+    expect(html()).toBe("<p>| a | b |\n|---|---|\n| 1 | 2 |</p>");
     await writer.close();
     writer.releaseLock();
-    expect(html()).toBe("<p>| a | b | |---|---| | 1 | 2 |</p><p>tail</p>");
+    expect(html()).toBe("<p>| a | b |\n|---|---|\n| 1 | 2 |</p><p>tail</p>");
   });
 
   it("streams table rows across animation frames", async () => {
@@ -290,24 +290,24 @@ describe("incremental lists", () => {
     const stream = createGFMStream({ container: target, document });
     const writer = stream.getWriter();
     await writer.write("- a\n");
-    expect(html()).toBe("<ul><li>a</li></ul>");
+    expect(html()).toBe("<ul><li></li></ul>");
     await writer.write("- b\n");
-    expect(html()).toBe("<ul><li>a</li><li>b</li></ul>");
+    expect(html()).toBe("<ul><li>a</li><li></li></ul>");
     await writer.close();
     writer.releaseLock();
     expect(html()).toBe("<ul><li>a</li><li>b</li></ul>");
   });
 
-  it("starts a new list after a blank line", async () => {
+  it("keeps one loose list across a blank line", async () => {
     const { document, target, html } = makeTestDom();
     await writeAll(createGFMStream({ container: target, document }), ["- a\n\n- b\n"]);
-    expect(html()).toBe("<ul><li>a</li></ul><ul><li>b</li></ul>");
+    expect(html()).toBe("<ul><li><p>a</p></li><li><p>b</p></li></ul>");
   });
 
-  it("closes nested lists on a blank line", async () => {
+  it("keeps nested lists open across a blank line", async () => {
     const { document, target, html } = makeTestDom();
     await writeAll(createGFMStream({ container: target, document }), ["- a\n  - b\n\n- c\n"]);
-    expect(html()).toBe("<ul><li>a<ul><li>b</li></ul></li></ul><ul><li>c</li></ul>");
+    expect(html()).toBe("<ul><li><p>a</p><ul><li>b</li></ul></li><li><p>c</p></li></ul>");
   });
 });
 
@@ -317,7 +317,7 @@ describe("nested lists", () => {
     const stream = createGFMStream({ container: target, document });
     const writer = stream.getWriter();
     await writer.write("- a\n  - b\n");
-    expect(html()).toBe("<ul><li>a<ul><li>b</li></ul></li></ul>");
+    expect(html()).toBe("<ul><li>a<ul><li></li></ul></li></ul>");
     await writer.write("- c\n");
     await writer.close();
     writer.releaseLock();

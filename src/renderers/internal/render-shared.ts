@@ -1,149 +1,474 @@
 import { HTMLTarget, NodeId } from "../../api/target";
 import { Block } from "./block";
-import { appendInline, splitHardBreak } from "./parser/inline";
+import type { ParseFragment } from "./fragments";
+import {
+  decodeEscapesAndEntities,
+  parseInlineLines,
+  type InlineNode,
+  type InlineReference,
+} from "./parser/inline";
+import { parseTableAlignment, splitTableRow } from "./parser-state";
 
-/** An open list waiting for more items (possibly nested). */
-interface OpenListFrame {
-  /** Committed list id items append to. */
+interface QuoteFrame {
+  kind: "quote";
   id: NodeId;
-  /** Latest item; nested lists open inside it. Null until the first item. */
-  currentItem: NodeId | null;
+}
+
+interface ListFrame {
+  kind: "list";
+  id: NodeId;
+  loose: boolean;
+  items: ItemFrame[];
+}
+
+interface ItemFrame {
+  kind: "item";
+  id: NodeId;
+  list: ListFrame;
+  loose: boolean;
+  journal: ParseFragment[];
+  unresolved: Set<string>;
+  ancestors: NodeId[];
+}
+
+type Frame = QuoteFrame | ListFrame | ItemFrame;
+
+interface RetainedBlock {
+  id: NodeId;
+  tag: string;
+  lines: string[];
+  heading: boolean;
+  unresolved: Set<string>;
+  ancestors: NodeId[];
+  discarded: boolean;
+}
+
+interface RetainedItem {
+  frame: ItemFrame;
+  discarded: boolean;
+}
+
+interface OpenTable {
+  body: NodeId;
+  aligns: Array<"left" | "center" | "right" | null>;
+  width: number;
 }
 
 /**
- * Tracks open lists so items — including nested ones — commit to the
- * right container as they arrive.
+ * Emit parsed inline nodes into the target.
+ *
+ * @param target - Destination for rendered output.
+ * @param parentId - Node the inlines append to.
+ * @param nodes - Nodes to emit.
+ *
+ * @internal
+ */
+export function emitInlineNodes(target: HTMLTarget, parentId: NodeId, nodes: InlineNode[]): void {
+  let text = "";
+  const flushText = (): void => {
+    if (text !== "") target.appendText(parentId, text);
+    text = "";
+  };
+  for (const node of nodes) {
+    switch (node.kind) {
+      case "text":
+        text += node.text;
+        break;
+      case "code":
+        flushText();
+        target.append(parentId, "code", node.text);
+        break;
+      case "em":
+      case "strong":
+      case "del": {
+        flushText();
+        const tag = node.kind === "em" ? "em" : node.kind === "strong" ? "strong" : "del";
+        emitInlineNodes(target, target.appendEmpty(parentId, tag), node.children);
+        break;
+      }
+      case "link": {
+        flushText();
+        const anchor = target.appendEmpty(
+          parentId,
+          "a",
+          node.title === null ? { href: node.dest } : { href: node.dest, title: node.title },
+        );
+        emitInlineNodes(target, anchor, node.children);
+        break;
+      }
+      case "image":
+        flushText();
+        target.appendEmpty(
+          parentId,
+          "img",
+          node.title === null
+            ? { src: node.dest, alt: node.alt }
+            : { src: node.dest, alt: node.alt, title: node.title },
+        );
+        break;
+      case "br":
+        flushText();
+        target.appendEmpty(parentId, "br");
+        break;
+      case "softbreak":
+        text += "\n";
+        break;
+    }
+  }
+  flushText();
+}
+
+/**
+ * Applies parse fragments to a target, tracking open containers so nested
+ * content — including content replayed for corrections — lands correctly.
  *
  * @remarks
  * Internal helper owned by a renderer. Both flavors use it; the `gfm`
- * flag only switches inline parsing inside items.
+ * flag only switches inline parsing. The applier retains blocks and items
+ * holding unresolved reference labels until the stream flushes, and
+ * replays them when definitions arrive or lists turn loose.
  *
  * @internal
  */
-export class ListStack {
+export class FragmentApplier {
   #target: HTMLTarget;
   #gfm: boolean;
-  #open: OpenListFrame[] = [];
+  #resolveRef: (label: string) => InlineReference | null;
+  #stack: Frame[] = [];
+  #journalFloor = 0;
+  #retainedBlocks: RetainedBlock[] = [];
+  #retainedItems: RetainedItem[] = [];
+  #table: OpenTable | null = null;
 
   /**
-   * @param target - Destination for committed lists.
-   * @param gfm - Enable GFM-only inlines inside items.
+   * @param target - Destination for committed output.
+   * @param gfm - Enable GFM-only inlines.
+   * @param resolveRef - Reference lookup against the parser state.
    */
-  constructor(target: HTMLTarget, gfm: boolean) {
+  constructor(
+    target: HTMLTarget,
+    gfm: boolean,
+    resolveRef: (label: string) => InlineReference | null,
+  ) {
     this.#target = target;
     this.#gfm = gfm;
+    this.#resolveRef = resolveRef;
   }
 
   /**
-   * Commit a list container, nested inside the latest item when one is open.
+   * Apply one fragment in document order.
    *
-   * @param ordered - Whether the list is ordered (`ol`) or bullet (`ul`).
+   * @param fragment - Fragment to commit.
    */
-  openList(ordered: boolean): void {
-    const top = this.#open[this.#open.length - 1];
-    const parent = top?.currentItem ?? null;
-    const list = this.#target.appendEmpty(parent, ordered ? "ol" : "ul");
-    this.#open.push({ id: list, currentItem: null });
+  apply(fragment: ParseFragment): void {
+    // Ends pop before journaling, so they land only in ancestors: an item
+    // replaying its own end would pop its replay frame and re-append
+    // itself to its list forever.
+    if (fragment.kind === "itemEnd" || fragment.kind === "listEnd" || fragment.kind === "quoteEnd") {
+      this.#applyEnd(fragment.kind);
+      this.#journalToOpen(fragment);
+      return;
+    }
+    // Notifications journal selectively: refDef is stream state, never
+    // content, and listLoose journals only to ancestors (see #applyLoose),
+    // since replaying it into its own list would flip forever.
+    if (fragment.kind !== "refDef" && fragment.kind !== "listLoose") {
+      this.#journalToOpen(fragment);
+    }
+    switch (fragment.kind) {
+      case "block":
+        this.#applyBlock(fragment.block);
+        break;
+      case "quoteStart": {
+        const id = this.#target.appendEmpty(this.#parent(), "blockquote");
+        // The reference renderer breaks the line after `<blockquote>`, so
+        // an empty quote holds a newline where other empty containers hold
+        // nothing. Insignificant whitespace either way.
+        this.#target.appendText(id, "\n");
+        this.#stack.push({ kind: "quote", id });
+        break;
+      }
+      // Ends return early above, so no end cases appear here.
+      case "listStart": {
+        const parent = this.#parent();
+        const id = this.#target.appendEmpty(
+          parent,
+          fragment.ordered ? "ol" : "ul",
+          fragment.ordered && fragment.start !== 1 ? { start: String(fragment.start) } : {},
+        );
+        this.#stack.push({ kind: "list", id, loose: false, items: [] });
+        break;
+      }
+      case "listLoose":
+        this.#applyLoose(fragment);
+        break;
+      case "itemStart": {
+        const list = this.#stack[this.#stack.length - 1] as ListFrame;
+        const id = this.#target.appendEmpty(list.id, "li");
+        this.#stack.push({
+          kind: "item",
+          id,
+          list,
+          loose: list.loose,
+          journal: [],
+          unresolved: new Set(),
+          ancestors: this.#ancestorItems(),
+        });
+        break;
+      }
+      case "refDef":
+        this.#resolveForwardRefs(fragment.label);
+        break;
+      case "tableHead":
+        this.#applyTableHead(fragment.headLine, fragment.delimLine);
+        break;
+      case "tableRow":
+        this.#applyTableRow(fragment.line);
+        break;
+      case "tableEnd":
+        this.#table = null;
+        break;
+    }
   }
 
   /**
-   * Commit one item to the innermost open list.
-   *
-   * @param text - Raw item text after the marker.
+   * Release retained blocks and items. Called once the stream flushes, when
+   * no more definitions can arrive.
    */
-  addItem(text: string): void {
-    const top = this.#open[this.#open.length - 1] as OpenListFrame;
-    const item = this.#target.appendEmpty(top.id, "li");
-    appendInline(this.#target, item, text, this.#gfm);
-    top.currentItem = item;
+  release(): void {
+    this.#retainedBlocks.length = 0;
+    this.#retainedItems.length = 0;
   }
 
-  /**
-   * Close the innermost open list.
-   */
-  closeList(): void {
-    this.#open.pop();
+  #journalToOpen(fragment: ParseFragment): void {
+    for (let at = this.#journalFloor; at < this.#stack.length; at++) {
+      const frame = this.#stack[at] as Frame;
+      if (frame.kind === "item") frame.journal.push(fragment);
+    }
   }
-}
 
-/**
- * Write one parsed leaf block to the target.
- *
- * @param target - Destination for rendered output.
- * @param block - Parsed block to write.
- * @param gfm - Enable GFM-only inlines.
- *
- * @internal
- */
-export function renderLeafBlock(target: HTMLTarget, block: Block, gfm: boolean): void {
-  switch (block.kind) {
-    case "heading": {
-      const heading = target.appendEmpty(null, `h${block.level ?? 1}`);
-      appendJoinedLines(target, heading, block.lines, gfm);
-      break;
+  #applyEnd(kind: "itemEnd" | "listEnd" | "quoteEnd"): void {
+    const frame = this.#stack.pop() as Frame;
+    if (kind === "itemEnd") {
+      (frame as ItemFrame).list.items.push(frame as ItemFrame);
+    } else if (kind === "listEnd") {
+      for (const item of (frame as ListFrame).items) {
+        if (item.unresolved.size > 0) this.#retainedItems.push({ frame: item, discarded: false });
+      }
     }
-    case "paragraph": {
-      const paragraph = target.appendEmpty(null, "p");
-      appendParagraphLines(target, paragraph, block.lines, gfm);
-      break;
+  }
+
+  #parent(): NodeId | null {
+    for (let at = this.#stack.length - 1; at >= 0; at--) {
+      const frame = this.#stack[at] as Frame;
+      if (frame.kind === "item" || frame.kind === "quote") return frame.id;
     }
-    case "fence": {
-      const pre = target.appendEmpty(null, "pre");
+    return null;
+  }
+
+  #ancestorItems(): NodeId[] {
+    const ancestors: NodeId[] = [];
+    for (const frame of this.#stack) {
+      if (frame.kind === "item") ancestors.push(frame.id);
+    }
+    return ancestors;
+  }
+
+  #applyBlock(block: Block): void {
+    const top = this.#stack[this.#stack.length - 1];
+    const bare = block.kind === "paragraph" && top !== undefined && top.kind === "item" && !top.loose;
+    const parent = bare ? (top as ItemFrame).id : this.#parent();
+    if (block.kind === "rule") {
+      this.#target.appendEmpty(parent, "hr");
+      return;
+    }
+    if (block.kind === "fence" || block.kind === "code") {
+      const pre = this.#target.appendEmpty(parent, "pre");
       const text = block.lines.join("\n");
-      target.append(
+      const language =
+        block.kind === "fence" && block.language !== undefined
+          ? decodeEscapesAndEntities(block.language)
+          : undefined;
+      this.#target.append(
         pre,
         "code",
         text === "" ? "" : `${text}\n`,
-        block.language === undefined ? {} : { class: `language-${block.language}` },
+        language === undefined ? {} : { class: `language-${language}` },
       );
-      break;
+      return;
     }
-    case "quote": {
-      const quote = target.appendEmpty(null, "blockquote");
-      const body = target.appendEmpty(quote, "p");
-      appendJoinedLines(target, body, block.lines, gfm);
-      break;
+    const heading = block.kind === "heading";
+    const id = bare
+      ? parent as NodeId
+      : this.#target.appendEmpty(parent, heading ? `h${block.level ?? 1}` : "p");
+    const parsed = parseInlineLines(block.lines, {
+      gfm: this.#gfm,
+      hardBreaks: !heading,
+      resolveRef: this.#resolveRef,
+    });
+    emitInlineNodes(this.#target, id, parsed.nodes);
+    if (parsed.unresolved.length === 0) return;
+    if (bare) {
+      for (let at = this.#journalFloor; at < this.#stack.length; at++) {
+        const frame = this.#stack[at] as Frame;
+        if (frame.kind === "item") {
+          for (const label of parsed.unresolved) frame.unresolved.add(label);
+        }
+      }
+      return;
     }
-    case "rule":
-      target.appendEmpty(null, "hr");
-      break;
+    this.#retainedBlocks.push({
+      id,
+      tag: heading ? `h${block.level ?? 1}` : "p",
+      lines: block.lines,
+      heading,
+      unresolved: new Set(parsed.unresolved),
+      ancestors: this.#ancestorItems(),
+      discarded: false,
+    });
   }
-}
 
-/**
- * Write paragraph lines into a parent, honoring two-space hard breaks.
- *
- * @param target - Destination for rendered output.
- * @param parentId - Node the lines append to.
- * @param lines - Raw paragraph lines.
- * @param gfm - Enable GFM-only inlines.
- *
- * @internal
- */
-export function appendParagraphLines(
-  target: HTMLTarget,
-  parentId: NodeId,
-  lines: string[],
-  gfm: boolean,
-): void {
-  lines.forEach((line, at) => {
-    const { text, hardBreak } = splitHardBreak(line);
-    appendInline(target, parentId, text, gfm);
-    if (at < lines.length - 1) {
-      if (hardBreak) target.appendEmpty(parentId, "br");
-      else target.appendText(parentId, " ");
+  #applyLoose(fragment: ParseFragment): void {
+    // A sibling flip arrives after its item closed, with the flipping list
+    // itself on top; a new-block flip arrives with the open item on top.
+    const top = this.#stack[this.#stack.length - 1];
+    if (top === undefined || top.kind === "quote") return;
+    const list = top.kind === "item" ? top.list : top;
+    // Ancestors journal the flip so their replays reproduce it; the
+    // flipping list's own items replay loose already.
+    const listIdx = this.#stack.indexOf(list);
+    for (let at = this.#journalFloor; at < listIdx; at++) {
+      const frame = this.#stack[at] as Frame;
+      if (frame.kind === "item") frame.journal.push(fragment);
     }
-  });
-}
+    list.loose = true;
+    for (const item of [...list.items]) {
+      item.loose = true;
+      this.#replayItem(item);
+    }
+    if (top.kind === "item") {
+      top.loose = true;
+      this.#replayOpenItem(top);
+    }
+  }
 
-function appendJoinedLines(
-  target: HTMLTarget,
-  parentId: NodeId,
-  lines: string[],
-  gfm: boolean,
-): void {
-  lines.forEach((line, at) => {
-    if (at > 0) target.appendText(parentId, " ");
-    appendInline(target, parentId, line, gfm);
-  });
+  #replayOpenItem(item: ItemFrame): void {
+    this.#discardSubtree(item.id);
+    const journal = item.journal;
+    item.journal = [];
+    item.unresolved = new Set();
+    item.id = this.#target.replaceWithEmpty(item.id, "li");
+    const floor = this.#journalFloor;
+    this.#journalFloor = this.#stack.indexOf(item);
+    for (const fragment of journal) this.apply(fragment);
+    this.#journalFloor = floor;
+  }
+
+  #replayItem(item: ItemFrame): void {
+    this.#discardSubtree(item.id);
+    const journal = item.journal;
+    item.journal = [];
+    item.unresolved = new Set();
+    item.id = this.#target.replaceWithEmpty(item.id, "li");
+    this.#stack.push(item);
+    const floor = this.#journalFloor;
+    this.#journalFloor = this.#stack.length - 1;
+    for (const fragment of journal) this.apply(fragment);
+    this.#journalFloor = floor;
+    this.#stack.pop();
+  }
+
+  #discardSubtree(rootId: NodeId): void {
+    for (const entry of this.#retainedBlocks) {
+      if (entry.id === rootId || entry.ancestors.includes(rootId)) entry.discarded = true;
+    }
+    for (const entry of this.#retainedItems) {
+      if (entry.frame.id === rootId || entry.frame.ancestors.includes(rootId)) entry.discarded = true;
+    }
+  }
+
+  #resolveForwardRefs(label: string): void {
+    const blocks = this.#retainedBlocks.filter((entry) => !entry.discarded && entry.unresolved.has(label));
+    const items = this.#retainedItems.filter((entry) => !entry.discarded && entry.frame.unresolved.has(label));
+    type Unit =
+      | { depth: number; block: RetainedBlock; item: null }
+      | { depth: number; block: null; item: RetainedItem };
+    const units: Unit[] = [];
+    for (const entry of blocks) units.push({ depth: entry.ancestors.length, block: entry, item: null });
+    for (const entry of items) {
+      units.push({ depth: entry.frame.ancestors.length, block: null, item: entry });
+    }
+    // Ancestors first: replaying a unit discards its whole subtree.
+    units.sort((a, b) => a.depth - b.depth);
+    for (const unit of units) {
+      if (unit.item !== null) {
+        if (unit.item.discarded || !unit.item.frame.unresolved.has(label)) continue;
+        this.#replayItem(unit.item.frame);
+        // The replay refreshed this unit: only its descendants stay
+        // discarded, so later definitions still find it.
+        unit.item.discarded = false;
+        continue;
+      }
+      const block = unit.block;
+      if (block.discarded || !block.unresolved.has(label)) continue;
+      this.#discardSubtree(block.id);
+      block.id = this.#target.replaceWithEmpty(block.id, block.tag);
+      const parsed = parseInlineLines(block.lines, {
+        gfm: this.#gfm,
+        hardBreaks: !block.heading,
+        resolveRef: this.#resolveRef,
+      });
+      emitInlineNodes(this.#target, block.id, parsed.nodes);
+      block.unresolved = new Set(parsed.unresolved);
+      block.discarded = false;
+    }
+    this.#retainedBlocks = this.#retainedBlocks.filter((entry) => !entry.discarded && entry.unresolved.size > 0);
+    this.#retainedItems = this.#retainedItems.filter((entry) => !entry.discarded && entry.frame.unresolved.size > 0);
+  }
+
+  #applyTableHead(headLine: string, delimLine: string): void {
+    const header = splitTableRow(headLine);
+    const aligns = splitTableRow(delimLine).map(parseTableAlignment);
+    const table = this.#target.appendEmpty(this.#parent(), "table");
+    const head = this.#target.appendEmpty(table, "thead");
+    const headRow = this.#target.appendEmpty(head, "tr");
+    for (let col = 0; col < header.length; col++) {
+      const align = aligns[col] ?? null;
+      const cell = this.#target.appendEmpty(headRow, "th", align === null ? {} : { align });
+      this.#fillCell(cell, "th", header[col] ?? "");
+    }
+    const body = this.#target.appendEmpty(table, "tbody");
+    this.#table = { body, aligns, width: header.length };
+  }
+
+  #applyTableRow(line: string): void {
+    const table = this.#table;
+    if (table === null) return;
+    const cells = splitTableRow(line);
+    const row = this.#target.appendEmpty(table.body, "tr");
+    for (let col = 0; col < table.width; col++) {
+      const align = table.aligns[col] ?? null;
+      const cell = this.#target.appendEmpty(row, "td", align === null ? {} : { align });
+      this.#fillCell(cell, "td", cells[col] ?? "");
+    }
+    for (let col = table.width; col < cells.length; col++) {
+      const cell = this.#target.appendEmpty(row, "td");
+      this.#fillCell(cell, "td", cells[col] as string);
+    }
+  }
+
+  #fillCell(id: NodeId, tag: string, text: string): void {
+    const parsed = parseInlineLines([text], { gfm: this.#gfm, hardBreaks: true, resolveRef: this.#resolveRef });
+    emitInlineNodes(this.#target, id, parsed.nodes);
+    if (parsed.unresolved.length === 0) return;
+    this.#retainedBlocks.push({
+      id,
+      tag,
+      lines: [text],
+      heading: false,
+      unresolved: new Set(parsed.unresolved),
+      ancestors: this.#ancestorItems(),
+      discarded: false,
+    });
+  }
 }

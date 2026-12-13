@@ -4,19 +4,27 @@ import { Block } from "./block";
  * Structural piece of a document emitted as lines are parsed.
  *
  * @remarks
- * Whole leaf blocks (headings, paragraphs, fences, quotes, rules) arrive as
- * single `block` fragments once complete. Lists stream: an opening fragment
- * commits the container, one fragment per item follows, and a closing
- * fragment ends it. Tables stream the same way (head, rows, end), but only
- * the GFM parser state emits those; the CommonMark one never does.
+ * Leaf blocks (headings, paragraphs, fences, code, rules) arrive as single
+ * `block` fragments once complete. Containers stream: an opening fragment
+ * commits the container, content fragments follow, and a closing fragment
+ * ends it. `listLoose` flips a streaming list from tight to loose, asking
+ * the renderer to correct already-committed items; `refDef` announces a
+ * new reference definition so the renderer can re-resolve retained blocks.
+ * Tables stream head/rows/end, but only the GFM parser state emits those;
+ * the CommonMark one never does.
  *
  * @internal
  */
 export type ParseFragment =
   | { kind: "block"; block: Block }
-  | { kind: "listStart"; ordered: boolean }
-  | { kind: "listItem"; text: string }
+  | { kind: "quoteStart" }
+  | { kind: "quoteEnd" }
+  | { kind: "listStart"; ordered: boolean; start: number }
+  | { kind: "listLoose" }
   | { kind: "listEnd" }
+  | { kind: "itemStart" }
+  | { kind: "itemEnd" }
+  | { kind: "refDef"; label: string }
   | { kind: "tableHead"; headLine: string; delimLine: string }
   | { kind: "tableRow"; line: string }
   | { kind: "tableEnd" };

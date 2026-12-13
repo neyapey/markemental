@@ -1,29 +1,68 @@
 import {
-  fenceCloses,
-  hasOpenFence,
+  cloneScan,
+  consumeIndent,
+  consumeIndentRun,
+  consumeQuoteMarker,
   isBlankLine,
+  isFenceClose,
   isRuleLine,
-  isTableDelimiter,
-  matchFence,
+  matchFenceOpen,
   matchHeading,
-  matchListItem,
-  matchQuote,
-  splitBlocks,
-  type ListItemMatch,
+  matchListMarker,
+  matchSetextUnderline,
+  measureIndent,
+  restText,
+  startScan,
+  type ListMarker,
+  type ScanState,
 } from "./parser/blocks";
+import {
+  parseLinkLabel,
+  scanBareDest,
+  scanLinkTitle,
+  scanPointyDest,
+  skipLinkGap,
+  validLabelContent,
+} from "./parser/inline";
+import { normalizeLabel } from "./parser/text";
+import type { Block } from "./block";
 import type { ParseFragment } from "./fragments";
 
-interface OpenFence {
-  marker: string;
-  length: number;
-  openLine: string;
-  content: string[];
+interface QuoteFrame {
+  kind: "quote";
 }
 
 interface ListFrame {
+  kind: "list";
   ordered: boolean;
-  indent: number;
+  listKind: string;
+  start: number;
+  loose: boolean;
 }
+
+interface ItemFrame {
+  kind: "item";
+  contentIndent: number;
+  blocks: number;
+  trailingBlank: boolean;
+  /** True once a blank stranded an empty item: only siblings rejoin it. */
+  abandoned: boolean;
+}
+
+type Frame = QuoteFrame | ListFrame | ItemFrame;
+
+/**
+ * Sentinel `_matchContainers` returns after a sibling marker consumed the
+ * whole line: the remainder already opened its blocks, so the caller
+ * returns without further processing.
+ */
+const SIBLING_DONE = -1;
+
+type Leaf =
+  | { kind: "para"; lines: string[] }
+  | { kind: "fence"; marker: string; length: number; indent: number; info: string; content: string[] }
+  | { kind: "code"; lines: string[]; heldLines: string[] }
+  | { kind: "def"; lines: string[] };
 
 /**
  * Shared incremental line-driven parser for block structure.
@@ -38,10 +77,9 @@ interface ListFrame {
  * @internal
  */
 export class BlockParserState {
-  protected _pending: string[] = [];
-  #fence: OpenFence | null = null;
-  #quote: string[] | null = null;
-  #lists: ListFrame[] = [];
+  protected _frames: Frame[] = [];
+  protected _leaf: Leaf | null = null;
+  protected _refs = new Map<string, { dest: string; title: string | null }>();
 
   /**
    * @param emit - Receives parse fragments in document order.
@@ -54,118 +92,337 @@ export class BlockParserState {
    * @param line - Next source line, without its line break.
    */
   addLine(line: string): void {
-    if (this._consumeFence(line)) return;
-    if (this._consumeLists(line)) return;
-    if (this._consumeQuote(line)) return;
-    this._classify(line);
+    if (this._leaf?.kind === "fence") {
+      this._fenceLine(line);
+      return;
+    }
+    if (isBlankLine(line)) {
+      this._blankLine(line);
+      return;
+    }
+    this._contentLine(line);
   }
 
   /**
    * Close every open context and emit the trailing remainder.
    */
   flush(): void {
-    this.#closeLists();
-    if (this.#quote !== null) {
-      this._pending.push(...this.#quote);
-      this.#quote = null;
-    }
-    if (this.#fence !== null) {
-      this._pending.push(this.#fence.openLine, ...this.#fence.content);
-      this.#fence = null;
-    }
-    this._takeAll();
+    this._finalizeLeaf();
+    this._closeFrames(0);
   }
 
   /**
-   * Feed a line to the open fence, if any.
+   * Look up a reference definition by normalized label.
    *
-   * @param line - Next source line.
-   * @returns True when the line was consumed.
+   * @param label - Normalized label.
+   * @returns Raw destination and title, or null when undefined.
    */
-  protected _consumeFence(line: string): boolean {
-    if (this.#fence === null) return false;
-    if (fenceCloses(this.#fence, line)) {
-      this._pending.push(this.#fence.openLine, ...this.#fence.content, line);
-      this.#fence = null;
-      this.#takeComplete();
-    } else {
-      this.#fence.content.push(line);
-    }
-    return true;
+  getRef(label: string): { dest: string; title: string | null } | null {
+    return this._refs.get(label) ?? null;
   }
 
   /**
-   * Feed a line to the open lists, if any, closing and reprocessing when
-   * the line is not an item.
-   *
-   * @param line - Next source line.
-   * @returns True when the line was consumed or reprocessed.
-   */
-  protected _consumeLists(line: string): boolean {
-    if (this.#lists.length === 0) return false;
-    const item = matchListItem(line);
-    if (item !== null) {
-      this.#listItem(item);
-      return true;
-    }
-    this.#closeLists();
-    this.addLine(line);
-    return true;
-  }
-
-  /**
-   * Feed a line to the open quote, if any, dumping it back to pending when
-   * the line does not continue the quote.
-   *
-   * @param line - Next source line.
-   * @returns True when the line was consumed.
-   */
-  protected _consumeQuote(line: string): boolean {
-    if (this.#quote === null) return false;
-    if (matchQuote(line) !== null) {
-      this.#quote.push(line);
-      return true;
-    }
-    this._pending.push(...this.#quote);
-    this.#quote = null;
-    return false;
-  }
-
-  /**
-   * Classify a line that continues no open context.
+   * Feed a line to the open fence: matching containers strip prefixes and
+   * the remainder either closes the fence or appends content. Anything
+   * else ends the fence and reprocesses the line outside it.
    *
    * @param line - Next source line.
    */
-  protected _classify(line: string): void {
-    if (isBlankLine(line)) {
-      this._pending.push(line);
+  protected _fenceLine(line: string): void {
+    const fence = this._leaf as Extract<Leaf, { kind: "fence" }>;
+    const s = startScan();
+    const matched = this._matchContainers(line, s);
+    if (matched === SIBLING_DONE) return;
+    if (matched < this._frames.length) {
+      // Fenced code takes no lazy lines: anything unmatched ends it.
+      this._finalizeLeaf();
+      this._closeFrames(matched);
+      if (isBlankLine(line)) this._blankLine(line);
+      else this._contentLine(line);
       return;
     }
-    const fence = matchFence(line);
+    if (!isBlankLine(line) && isFenceClose(line, s, fence.marker, fence.length)) {
+      this._emitBlock({
+        kind: "fence",
+        lines: fence.content,
+        language: firstInfoWord(fence.info),
+      });
+      this._leaf = null;
+      return;
+    }
+    consumeIndent(line, s, Math.min(fence.indent, measureIndent(line, s)));
+    fence.content.push(restText(line, s));
+  }
+
+  /**
+   * Match open containers against a line outer to inner, consuming their
+   * prefixes into the scan. Sibling list items close and reopen inline.
+   *
+   * @param line - Next source line.
+   * @param s - Scan to advance past matched prefixes.
+   * @returns How many leading frames matched.
+   */
+  protected _matchContainers(line: string, s: ScanState): number {
+    let k = 0;
+    while (k < this._frames.length) {
+      const frame = this._frames[k] as Frame;
+      if (frame.kind === "quote") {
+        if (!consumeQuoteMarker(line, s)) return k;
+        k++;
+        continue;
+      }
+      if (frame.kind === "list") {
+        const item = this._frames[k + 1] as ItemFrame | undefined;
+        // A bare list only exists transiently while reprocessing a line
+        // that closed its item: nothing more can match below it.
+        if (item === undefined || item.kind !== "item") return k;
+        // A blank line matches item indents vacuously: there is no content
+        // to contradict them. Quotes still need their marker.
+        if (isBlankLine(line)) {
+          k += 2;
+          continue;
+        }
+        const marker = matchListMarker(line, s);
+        if (
+          marker !== null &&
+          !isRuleLine(line, s) &&
+          marker.ordered === frame.ordered &&
+          marker.kind === frame.listKind &&
+          (item.abandoned || markerColumn(line, s) < item.contentIndent)
+        ) {
+          this._siblingItem(k, marker);
+          this._blockStarts(line, marker.content);
+          this._clearTrailingBlanks();
+          return SIBLING_DONE;
+        }
+        if (item.abandoned) return k;
+        if (!consumeIndent(line, s, item.contentIndent)) return k;
+        k += 2;
+        continue;
+      }
+      return k;
+    }
+    return k;
+  }
+
+  /**
+   * Close the current item of the list at `k` and open a sibling, emitting
+   * the boundary. A trailing blank between the items loosens the list.
+   *
+   * @param k - Index of the list frame.
+   * @param marker - The sibling marker (its start is disregarded).
+   */
+  protected _siblingItem(k: number, marker: ListMarker): void {
+    const old = this._frames[k + 1] as ItemFrame;
+    // The loosen flip emits after closing: the renderer applies it to the
+    // innermost open list, which is only this one once nested containers
+    // below the old item are gone.
+    const loosens = old.trailingBlank;
+    this._finalizeLeaf();
+    this._closeFrames(k + 1);
+    if (loosens) this._loosen(k);
+    this._frames.push({
+      kind: "item",
+      contentIndent: marker.contentIndent,
+      blocks: 0,
+      trailingBlank: false,
+      abandoned: false,
+    });
+    this._emit({ kind: "itemStart" });
+  }
+
+  /**
+   * Mark the list at `k` loose, telling the renderer to correct committed
+   * items. Only the first flip emits.
+   *
+   * @param k - Index of the list frame.
+   */
+  protected _loosen(k: number): void {
+    const frame = this._frames[k] as ListFrame;
+    if (frame.loose) return;
+    frame.loose = true;
+    this._emit({ kind: "listLoose" });
+  }
+
+  /**
+   * Process a non-blank line with no fence open: match containers, then
+   * either continue lazily, close and reprocess, or open blocks.
+   *
+   * @param line - Next source line.
+   * @returns True when the line added visible content.
+   */
+  protected _contentLine(line: string): boolean {
+    const s = startScan();
+    let matched = this._matchContainers(line, s);
+    if (matched === SIBLING_DONE) return true;
+    // An abandoned item strands its list too: only a sibling marker (taken
+    // during matching) rejoins it.
+    const stranded = this._frames[matched] as Frame | undefined;
+    if (stranded?.kind === "item" && stranded.abandoned) matched--;
+    if (isBlankLine(restText(line, s))) {
+      // A blank remainder spares lists even when deeper containers did not
+      // match: the line is blank where it counts.
+      this._blankLine(line);
+      return false;
+    }
+    if (matched < this._frames.length) {
+      if (this._leaf?.kind === "para" && lazyContinues(line, s)) {
+        this._leaf.lines.push(stripLeadingSpacesTabs(restText(line, s)));
+        this._clearTrailingBlanks();
+        return true;
+      }
+      this._finalizeLeaf();
+      this._closeFrames(matched);
+      return this._contentLine(line);
+    }
+    const visible = this._blockStarts(line, s);
+    if (visible) this._clearTrailingBlanks();
+    return visible;
+  }
+
+  /**
+   * Open blocks for a remainder whose containers all matched.
+   *
+   * @param line - Next source line.
+   * @param s - Scan at the remainder.
+   * @returns True when the remainder added visible content.
+   */
+  protected _blockStarts(line: string, s: ScanState): boolean {
+    if (this._leaf?.kind === "code") {
+      if (measureIndent(line, s) >= 4) {
+        const code = this._leaf;
+        code.lines.push(...code.heldLines);
+        code.heldLines.length = 0;
+        consumeIndent(line, s, 4);
+        code.lines.push(restText(line, s));
+        return true;
+      }
+      this._finalizeLeaf();
+    }
+    if (isBlankLine(restText(line, s))) {
+      // A blank remainder after a fresh opener (empty item, bare quote
+      // marker) opens nothing: the line itself was not blank, so no blank
+      // processing applies. True blank remainders route through
+      // `_contentLine`, which calls `_blankLine` directly.
+      return false;
+    }
+    if (this._leaf?.kind === "def") {
+      const candidate = [...this._leaf.lines, restText(line, s)];
+      const parsed = parseRefdef(candidate);
+      if (parsed.status === "extendable") {
+        this._leaf.lines.push(restText(line, s));
+        return false;
+      }
+      if (parsed.status === "complete" && parsed.consumed > this._leaf.lines.length) {
+        this._storeRef(parsed);
+        this._leaf = null;
+        return false;
+      }
+      if (parsed.status === "complete") {
+        this._storeRef(parsed);
+        this._leaf = null;
+        return this._contentLine(line);
+      }
+      const para = this._leaf.lines;
+      this._openInItem();
+      this._leaf = { kind: "para", lines: para };
+      return this._blockStarts(line, s);
+    }
+    const quote = cloneScan(s);
+    if (consumeQuoteMarker(line, quote)) {
+      this._closePara();
+      this._openInItem();
+      this._frames.push({ kind: "quote" });
+      this._emit({ kind: "quoteStart" });
+      this._blockStarts(line, quote);
+      return true;
+    }
+    const heading = matchHeading(line, s);
+    if (heading !== null) {
+      this._closePara();
+      this._openInItem();
+      this._emitBlock({ kind: "heading", lines: [heading.text], level: heading.level });
+      return true;
+    }
+    const fence = matchFenceOpen(line, s);
     if (fence !== null) {
-      this._takeAll();
-      this.#fence = { marker: fence.marker, length: fence.length, openLine: line, content: [] };
-      return;
+      this._closePara();
+      this._openInItem();
+      this._leaf = {
+        kind: "fence",
+        marker: fence.marker,
+        length: fence.length,
+        indent: fence.indent,
+        info: fence.info,
+        content: [],
+      };
+      return true;
     }
-    if (matchHeading(line) !== null || isRuleLine(line)) {
-      this._takeAll();
-      this._pending.push(line);
-      return;
+    const setext = matchSetextUnderline(line, s);
+    if (setext !== null && this._leaf?.kind === "para") {
+      // Converting the open paragraph reuses its block count: it stays one.
+      const lines = this._leaf.lines.map(stripTrailingSpacesTabs);
+      this._leaf = null;
+      this._emitBlock({ kind: "heading", lines, level: setext });
+      return true;
     }
-    if (matchQuote(line) !== null) {
-      this._takeAll();
-      this.#quote = [line];
-      return;
+    if (isRuleLine(line, s)) {
+      this._closePara();
+      this._openInItem();
+      this._emitBlock({ kind: "rule", lines: [] });
+      return true;
     }
-    const item = matchListItem(line);
-    if (item !== null) {
-      this._takeAll();
-      this.#listItem(item);
-      return;
+    const marker = matchListMarker(line, s);
+    if (marker !== null && this._listInterrupts(marker)) {
+      this._closePara();
+      this._openInItem();
+      this._frames.push({
+        kind: "list",
+        ordered: marker.ordered,
+        listKind: marker.kind,
+        start: marker.start,
+        loose: false,
+      });
+      this._emit({ kind: "listStart", ordered: marker.ordered, start: marker.start });
+      this._frames.push({
+        kind: "item",
+        contentIndent: marker.contentIndent,
+        blocks: 0,
+        trailingBlank: false,
+        abandoned: false,
+      });
+      this._emit({ kind: "itemStart" });
+      this._blockStarts(line, marker.content);
+      return true;
     }
-    if (this._classifyPipe(line)) return;
-    this._pending.push(line);
-    this.#takeComplete();
+    if (setext !== null) {
+      this._paraText(stripLeadingSpacesTabs(restText(line, s)));
+      return true;
+    }
+    const defStart = matchRefdefStart(line, s);
+    if (defStart !== null && this._leaf?.kind !== "para") {
+      this._leaf = { kind: "def", lines: [restText(line, s)] };
+      const parsed = parseRefdef(this._leaf.lines);
+      if (parsed.status === "complete") {
+        this._storeRef(parsed);
+        this._leaf = null;
+        return false;
+      } else if (parsed.status === "invalid") {
+        this._openInItem();
+        this._leaf = { kind: "para", lines: this._leaf.lines };
+        return true;
+      }
+      return false;
+    }
+    if (this._leaf?.kind !== "para" && measureIndent(line, s) >= 4) {
+      this._openInItem();
+      consumeIndent(line, s, 4);
+      this._leaf = { kind: "code", lines: [restText(line, s)], heldLines: [] };
+      return true;
+    }
+    if (this._tryTableStart(line, s)) return true;
+    this._paraText(stripLeadingSpacesTabs(restText(line, s)));
+    return true;
   }
 
   /**
@@ -174,67 +431,480 @@ export class BlockParserState {
    * to start table candidates.
    *
    * @param _line - Next source line.
+   * @param _s - Scan at the remainder.
    * @returns Always false here.
    */
-  protected _classifyPipe(_line: string): boolean {
+  protected _tryTableStart(_line: string, _s: ScanState): boolean {
+    void _line;
+    void _s;
     return false;
   }
 
-  #listItem(item: ListItemMatch): void {
-    while (this.#lists.length > 0 && item.indent < (this.#lists[this.#lists.length - 1] as ListFrame).indent) {
-      this.#lists.pop();
-      this._emit({ kind: "listEnd" });
-    }
-    const top = this.#lists[this.#lists.length - 1];
-    if (top && top.indent === item.indent && top.ordered === item.ordered) {
-      this._emit({ kind: "listItem", text: item.text });
-      return;
-    }
-    if (top && top.indent === item.indent) {
-      this.#lists.pop();
-      this._emit({ kind: "listEnd" });
-    }
-    this._emit({ kind: "listStart", ordered: item.ordered });
-    this.#lists.push({ ordered: item.ordered, indent: item.indent });
-    this._emit({ kind: "listItem", text: item.text });
+  /**
+   * Whether a list marker may start a list here: bullets always interrupt,
+   * ordered markers need start 1 by a paragraph, and empty items never do.
+   *
+   * @param marker - The marker to test.
+   * @returns True when a list opens.
+   */
+  protected _listInterrupts(marker: ListMarker): boolean {
+    if (this._leaf?.kind !== "para") return true;
+    if (marker.empty) return false;
+    if (!marker.ordered) return true;
+    return marker.start === 1;
   }
 
-  #closeLists(): void {
-    while (this.#lists.length > 0) {
-      this.#lists.pop();
-      this._emit({ kind: "listEnd" });
+  /**
+   * Append paragraph text, opening the paragraph first if needed.
+   *
+   * @param text - Content text for the line.
+   */
+  protected _paraText(text: string): void {
+    if (this._leaf?.kind !== "para") {
+      this._openInItem();
+      this._leaf = { kind: "para", lines: [] };
+    }
+    (this._leaf as Extract<Leaf, { kind: "para" }>).lines.push(text);
+  }
+
+  /**
+   * Process a blank line: it closes leaves, ends quotes it does not
+   * reach, and marks trailing blanks on the items left open. Lists and
+   * their items always survive a blank; an item still empty strands as
+   * abandoned, rejoinable only by a sibling marker.
+   *
+   * @param line - The blank source line.
+   */
+  protected _blankLine(line: string): void {
+    if (this._leaf?.kind === "code") {
+      // Blank lines inside indented code keep their spaces past the code
+      // indent; trailing ones drop when the block closes. The blank only
+      // joins the code when its containers match: otherwise the code ends
+      // and the blank processes normally.
+      const s = startScan();
+      if (this._matchContainers(line, s) === this._frames.length) {
+        consumeIndent(line, s, Math.min(4, measureIndent(line, s)));
+        this._leaf.heldLines.push(restText(line, s));
+        return;
+      }
+    }
+    this._finalizeLeaf();
+    const scope = this._blankScope(line);
+    this._closeFrames(scope.cut);
+    for (let i = 0; i < this._frames.length; i++) {
+      const frame = this._frames[i] as Frame;
+      // Only items inside the blank's scope strand or loosen: a blank
+      // nested in a quote is not a blank in the outer item.
+      if (frame.kind !== "item" || i <= scope.quotes) continue;
+      if (frame.blocks === 0) frame.abandoned = true;
+      frame.trailingBlank = true;
     }
   }
 
-  #takeComplete(): void {
-    // Drop separator blanks first: they carry no content, and trimming
-    // guarantees the last block ends at the buffer end so the holdback slice
-    // below keeps exactly that block's lines.
-    let start = 0;
-    let end = this._pending.length;
-    while (start < end && isBlankLine(this._pending[start] as string)) start++;
-    while (end > start && isBlankLine(this._pending[end - 1] as string)) end--;
-    const trimmed = this._pending.slice(start, end);
-    if (trimmed.length === 0) {
-      this._pending = [];
-      return;
+  /**
+   * Where a blank line cuts and what it touches: quotes must show their
+   * marker, while lists and items spare across blanks. A quote the blank
+   * does not reach closes with its whole subtree.
+   *
+   * @param line - The blank source line.
+   * @returns First frame index to close, and the deepest matched quote.
+   */
+  protected _blankScope(line: string): { cut: number; quotes: number } {
+    const s = startScan();
+    let k = 0;
+    let quotes = -1;
+    while (k < this._frames.length) {
+      const frame = this._frames[k] as Frame;
+      if (frame.kind === "quote") {
+        if (!consumeQuoteMarker(line, s)) break;
+        quotes = k;
+        k++;
+      } else if (frame.kind === "list") {
+        k += 2;
+      } else break;
     }
-    if (hasOpenFence(trimmed)) return;
-    const blocks = splitBlocks(trimmed);
-    const last = blocks[blocks.length - 1];
-    if (last === undefined) {
-      this._pending = [];
-      return;
+    for (let i = k; i < this._frames.length; i++) {
+      if ((this._frames[i] as Frame).kind === "quote") return { cut: i, quotes };
     }
-    this._pending = trimmed.slice(trimmed.length - last.sourceLineCount);
-    for (const block of blocks.slice(0, -1)) this._emit({ kind: "block", block });
+    return { cut: this._frames.length, quotes };
   }
 
-  protected _takeAll(): void {
-    const blocks = splitBlocks(this._pending);
-    this._pending = [];
-    for (const block of blocks) this._emit({ kind: "block", block });
+  /**
+   * Emit the open leaf, if any, and clear it. Reference candidates resolve
+   * to definitions or fall back to paragraph text.
+   */
+  protected _finalizeLeaf(): void {
+    const leaf = this._leaf;
+    this._leaf = null;
+    if (leaf === null) return;
+    if (leaf.kind === "para") {
+      this._emitBlock({ kind: "paragraph", lines: leaf.lines });
+    } else if (leaf.kind === "code") {
+      this._emitBlock({ kind: "code", lines: leaf.lines });
+    } else if (leaf.kind === "fence") {
+      this._emitBlock({ kind: "fence", lines: leaf.content, language: firstInfoWord(leaf.info) });
+    } else {
+      const parsed = parseRefdef(leaf.lines, true);
+      if (parsed.status === "complete") {
+        this._storeRef(parsed);
+        // Leftover lines past the definition reopen as paragraph text.
+        const rest = leaf.lines.slice(parsed.consumed);
+        if (rest.length > 0) {
+          this._openInItem();
+          this._emitBlock({ kind: "paragraph", lines: rest });
+        }
+      } else {
+        this._openInItem();
+        this._emitBlock({ kind: "paragraph", lines: leaf.lines });
+      }
+    }
   }
+
+  /**
+   * Close the open paragraph, if any, emitting it.
+   */
+  protected _closePara(): void {
+    if (this._leaf?.kind === "para") {
+      const leaf = this._leaf;
+      this._leaf = null;
+      this._emitBlock({ kind: "paragraph", lines: leaf.lines });
+    }
+  }
+
+  /**
+   * Close frames from index `from` inward out, emitting their ends.
+   *
+   * @param from - First frame index to close.
+   */
+  protected _closeFrames(from: number): void {
+    while (this._frames.length > from) {
+      const frame = this._frames.pop() as Frame;
+      this._emit(
+        frame.kind === "quote"
+          ? { kind: "quoteEnd" }
+          : frame.kind === "list"
+            ? { kind: "listEnd" }
+            : { kind: "itemEnd" },
+      );
+    }
+  }
+
+  /**
+   * Clear trailing-blank marks on every open item: a content line reached
+   * their scope.
+   */
+  protected _clearTrailingBlanks(): void {
+    for (const frame of this._frames) {
+      if (frame.kind === "item") frame.trailingBlank = false;
+    }
+  }
+
+  /**
+   * Count a block opening directly inside an item, loosening its list when
+   * a blank separates it from earlier content.
+   */
+  protected _openInItem(): void {
+    const top = this._frames[this._frames.length - 1];
+    if (top === undefined || top.kind !== "item") return;
+    if (top.trailingBlank && top.blocks > 0) {
+      this._loosen(this._frames.length - 2);
+    }
+    top.trailingBlank = false;
+    top.blocks++;
+  }
+
+  /**
+   * Store a parsed definition, announcing first-seen labels.
+   *
+   * @param parsed - The completed definition.
+   */
+  protected _storeRef(parsed: { label: string; dest: string; title: string | null }): void {
+    const label = normalizeLabel(parsed.label);
+    if (this._refs.has(label)) return;
+    this._refs.set(label, { dest: parsed.dest, title: parsed.title });
+    this._emit({ kind: "refDef", label });
+  }
+
+  /**
+   * Emit a leaf block.
+   *
+   * @param block - The block without its source count.
+   */
+  protected _emitBlock(block: Block): void {
+    this._emit({ kind: "block", block });
+  }
+}
+
+/**
+ * Columns from the scan to a list marker matched at it.
+ */
+function markerColumn(line: string, s: ScanState): number {
+  const probe = cloneScan(s);
+  return consumeIndentRun(line, probe);
+}
+
+/**
+ * Whether an unmatched remainder continues the open paragraph lazily: it
+ * must not open a fence, heading, rule, setext underline, quote, or an
+ * interrupting list item.
+ */
+function lazyContinues(line: string, s: ScanState): boolean {
+  if (isBlankLine(restText(line, s))) return false;
+  if (matchFenceOpen(line, s) !== null) return false;
+  if (matchHeading(line, s) !== null) return false;
+  // A rule interrupts, but a non-rule underline (`===`, `--`) joins as
+  // plain paragraph text: setext needs matching containers to form.
+  if (isRuleLine(line, s)) return false;
+  const quote = cloneScan(s);
+  if (consumeQuoteMarker(line, quote)) return false;
+  // Unmatched containers mean the paragraph is not here: any list marker
+  // starts fresh instead of joining it. Matched paragraphs use
+  // `_listInterrupts`, which keeps the empty and non-1 guards.
+  if (matchListMarker(line, s) !== null) return false;
+  return true;
+}
+
+function stripLeadingSpacesTabs(text: string): string {
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i] as string;
+    if (ch !== " " && ch !== "\t") break;
+    i++;
+  }
+  return text.slice(i);
+}
+
+function stripTrailingSpacesTabs(text: string): string {
+  let end = text.length;
+  while (end > 0) {
+    const ch = text[end - 1] as string;
+    if (ch !== " " && ch !== "\t") break;
+    end--;
+  }
+  return text.slice(0, end);
+}
+
+function firstInfoWord(info: string): string | undefined {
+  const word = stripLeadingSpacesTabs(info).split(" ")[0] as string;
+  const tabbed = word.split("\t")[0] as string;
+  return tabbed === "" ? undefined : tabbed;
+}
+
+/**
+ * A reference definition label opener: `[label]:` with the label rules.
+ */
+export interface RefdefStart {
+  /** Raw label between the brackets. */
+  label: string;
+  /** Offset just past the colon, on the same line. */
+  afterColon: number;
+}
+
+/**
+ * Match a reference definition start at the scan: an opening bracket whose
+ * label either closes with a colon on this line or stays open to close on
+ * a later one. Closed labels without a colon are paragraph text, never
+ * candidates.
+ *
+ * @param line - Source line.
+ * @param s - Position to match at.
+ * @returns The label (possibly empty while open) and colon offset, or null.
+ */
+export function matchRefdefStart(line: string, s: ScanState): RefdefStart | null {
+  const probe = cloneScan(s);
+  if (consumeIndentRun(line, probe) > 3) return null;
+  if (line[probe.offset] !== "[") return null;
+  const rest = line.slice(probe.offset);
+  const label = parseLinkLabel(rest, 0);
+  if (label === null) return { label: "", afterColon: -1 };
+  if (!validLabelContent(label.text) || rest[label.end] !== ":") return null;
+  return { label: label.text, afterColon: probe.offset + label.end + 1 };
+}
+
+export interface ParsedRefdef {
+  status: "complete" | "extendable" | "invalid";
+  label: string;
+  dest: string;
+  title: string | null;
+  consumed: number;
+}
+
+/**
+ * Parse buffered reference definition candidate lines. A definition is
+ * complete once destination and optional title parse with nothing after
+ * on their lines; extendable while more lines could still complete it.
+ *
+ * @remarks
+ * Title failures split by line: a title starting on the destination's own
+ * line poisons the whole definition when it fails, while a title starting
+ * later falls back to a destination-only definition with the title lines
+ * reprocessed as fresh content.
+ *
+ * @param lines - Candidate lines, container prefixes stripped.
+ * @param atEnd - True when no more lines can arrive (blank, close, flush):
+ * extendable states resolve instead of waiting.
+ * @returns The parse outcome with lines consumed when complete.
+ */
+export function parseRefdef(lines: string[], atEnd = false): ParsedRefdef {
+  const text = lines.join("\n");
+  const invalid: ParsedRefdef = { status: "invalid", label: "", dest: "", title: null, consumed: 0 };
+  const more = (label: string, dest: string): ParsedRefdef => ({
+    status: "extendable",
+    label,
+    dest,
+    title: null,
+    consumed: 0,
+  });
+  let i = 0;
+  while (text[i] === " " || text[i] === "\t") i++;
+  const label = parseLinkLabel(text, i);
+  if (label === null) {
+    // The label may still close on a later line unless already broken.
+    if (!labelViable(text, i) || atEnd) return invalid;
+    return more("", "");
+  }
+  if (!validLabelContent(label.text) || text[label.end] !== ":") return invalid;
+  let j = skipLinkGap(text, label.end + 1);
+  if (j === -1) return invalid;
+  if (j >= text.length) {
+    if (atEnd) return invalid;
+    return more(label.text, "");
+  }
+  let dest: string;
+  if (text[j] === "<") {
+    const pointy = scanPointyDest(text, j);
+    if (pointy === null) return invalid;
+    dest = pointy.raw;
+    j = pointy.end;
+  } else {
+    const bare = scanBareDest(text, j);
+    if (bare === null) return invalid;
+    dest = bare.raw;
+    j = bare.end;
+  }
+  const destLine = lineOf(text, j);
+  let k = j;
+  while (text[k] === " " || text[k] === "\t") k++;
+  if (k >= text.length) {
+    if (atEnd) return complete(label.text, dest, null, text, j);
+    return more(label.text, dest);
+  }
+  if (text[k] === "\n") {
+    let m = k + 1;
+    while (text[m] === " " || text[m] === "\t") m++;
+    if (m >= text.length) {
+      if (atEnd) return complete(label.text, dest, null, text, j);
+      return more(label.text, dest);
+    }
+    if (text[m] === "\n") return complete(label.text, dest, null, text, j);
+    const next = text[m] as string;
+    if (next !== '"' && next !== "'" && next !== "(") {
+      return complete(label.text, dest, null, text, j);
+    }
+    return finishTitle(text, m, destLine, label.text, dest, invalid, more, atEnd);
+  }
+  const quote = text[k] as string;
+  if (quote !== '"' && quote !== "'" && quote !== "(") return invalid;
+  // A same-line title needs separating whitespace; the bare scanner would
+  // otherwise have swallowed a pointy-adjacent quote into the destination.
+  if (k === j) return invalid;
+  return finishTitle(text, k, destLine, label.text, dest, invalid, more, atEnd);
+}
+
+function finishTitle(
+  text: string,
+  at: number,
+  destLine: number,
+  label: string,
+  dest: string,
+  invalid: ParsedRefdef,
+  more: (label: string, dest: string) => ParsedRefdef,
+  atEnd: boolean,
+): ParsedRefdef {
+  const title = scanLinkTitle(text, at);
+  const sameLine = lineOf(text, at) === destLine;
+  if (title === null) {
+    // An unterminated title waits for more lines unless paren titles
+    // already broke their own rule or input ended.
+    if (titleBroken(text, at)) {
+      if (sameLine) return invalid;
+      return complete(label, dest, null, text, destEnd(text, destLine));
+    }
+    if (atEnd) {
+      if (sameLine) return invalid;
+      return complete(label, dest, null, text, destEnd(text, destLine));
+    }
+    return more(label, dest);
+  }
+  let t = title.end;
+  while (text[t] === " " || text[t] === "\t") t++;
+  if (t < text.length && text[t] !== "\n") {
+    if (sameLine) return invalid;
+    return complete(label, dest, null, text, destEnd(text, destLine));
+  }
+  return complete(label, dest, title.raw, text, title.end);
+}
+
+function complete(
+  label: string,
+  dest: string,
+  title: string | null,
+  text: string,
+  end: number,
+): ParsedRefdef {
+  return { status: "complete", label, dest, title, consumed: lineOf(text, end) + 1 };
+}
+
+/** Line index (0-based) of the offset. */
+function lineOf(text: string, offset: number): number {
+  let line = 0;
+  for (let i = 0; i < offset && i < text.length; i++) {
+    if (text[i] === "\n") line++;
+  }
+  return line;
+}
+
+/** Offset just past the end of a line index (before its line break). */
+function destEnd(text: string, destLine: number): number {
+  let line = 0;
+  let i = 0;
+  while (i < text.length && line < destLine) {
+    if (text[i] === "\n") line++;
+    i++;
+  }
+  while (i < text.length && text[i] !== "\n") i++;
+  return i;
+}
+
+/** Whether an unclosed label could still complete: no nested open. */
+function labelViable(text: string, i: number): boolean {
+  let j = i + 1;
+  while (j < text.length) {
+    const ch = text[j] as string;
+    if (ch === "\\" && j + 1 < text.length) {
+      j += 2;
+      continue;
+    }
+    if (ch === "[") return false;
+    j++;
+  }
+  return j - i <= 1001;
+}
+
+/** Whether a paren title already broke its rule (unescaped paren inside). */
+function titleBroken(text: string, i: number): boolean {
+  if (text[i] !== "(") return false;
+  let j = i + 1;
+  while (j < text.length) {
+    const ch = text[j] as string;
+    if (ch === "\\" && j + 1 < text.length) {
+      j += 2;
+      continue;
+    }
+    if (ch === "(" || ch === ")") return true;
+    j++;
+  }
+  return false;
 }
 
 /**
@@ -268,12 +938,25 @@ export class GFMState extends BlockParserState {
    * @param line - Next source line, without its line break.
    */
   override addLine(line: string): void {
-    if (this._consumeFence(line)) return;
-    if (this.#consumeTable(line)) return;
-    if (this._consumeLists(line)) return;
-    if (this._consumeQuote(line)) return;
-    if (this.#consumeCandidate(line)) return;
-    this._classify(line);
+    if (!isBlankLine(line) && this.#tableOpen && line.includes("|")) {
+      this._emit({ kind: "tableRow", line });
+      return;
+    }
+    if (this.#tableOpen) {
+      this._emit({ kind: "tableEnd" });
+      this.#tableOpen = false;
+    }
+    if (this.#candidate !== null) {
+      if (!isBlankLine(line) && isTableDelimiter(line)) {
+        this._emit({ kind: "tableHead", headLine: this.#candidate, delimLine: line });
+        this.#candidate = null;
+        this.#tableOpen = true;
+        return;
+      }
+      this._paraText(this.#candidate);
+      this.#candidate = null;
+    }
+    super.addLine(line);
   }
 
   /**
@@ -281,7 +964,7 @@ export class GFMState extends BlockParserState {
    */
   override flush(): void {
     if (this.#candidate !== null) {
-      this._pending.push(this.#candidate);
+      this._paraText(this.#candidate);
       this.#candidate = null;
     }
     if (this.#tableOpen) {
@@ -292,53 +975,93 @@ export class GFMState extends BlockParserState {
   }
 
   /**
-   * Feed a line to the open table, if any, closing and reprocessing when
-   * the line is not a row.
+   * Start a table header candidate on top-level pipe lines without
+   * paragraph context... (paragraphs commit first, per the specified gap).
    *
    * @param line - Next source line.
-   * @returns True when the line was consumed or reprocessed.
-   */
-  #consumeTable(line: string): boolean {
-    if (!this.#tableOpen) return false;
-    if (!isBlankLine(line) && line.includes("|")) {
-      this._emit({ kind: "tableRow", line });
-      return true;
-    }
-    this._emit({ kind: "tableEnd" });
-    this.#tableOpen = false;
-    this.addLine(line);
-    return true;
-  }
-
-  /**
-   * Resolve a pending table header candidate against the next line.
-   *
-   * @param line - Next source line.
-   * @returns True when a table opened.
-   */
-  #consumeCandidate(line: string): boolean {
-    if (this.#candidate === null) return false;
-    if (isTableDelimiter(line)) {
-      this._emit({ kind: "tableHead", headLine: this.#candidate, delimLine: line });
-      this.#candidate = null;
-      this.#tableOpen = true;
-      return true;
-    }
-    this._pending.push(this.#candidate);
-    this.#candidate = null;
-    return false;
-  }
-
-  /**
-   * Start a table header candidate on pipe lines.
-   *
-   * @param line - Next source line.
+   * @param s - Scan at the remainder.
    * @returns True when the line starts a candidate.
    */
-  protected override _classifyPipe(line: string): boolean {
-    if (!line.includes("|")) return false;
-    this._takeAll();
+  protected override _tryTableStart(line: string, s: ScanState): boolean {
+    void s;
+    if (this._frames.length > 0 || !line.includes("|")) return false;
+    if (this._leaf?.kind === "para") {
+      const leaf = this._leaf;
+      this._leaf = null;
+      this._emitBlock({ kind: "paragraph", lines: leaf.lines });
+    }
     this.#candidate = line;
     return true;
   }
+}
+
+/**
+ * Whether a line is a table delimiter row.
+ *
+ * @param line - Source line to test.
+ * @returns True for `|---|...` style rows.
+ */
+export function isTableDelimiter(line: string): boolean {
+  const cells = splitTableRow(line);
+  if (cells.length === 0) return false;
+  for (const cell of cells) {
+    if (!isDelimCell(cell)) return false;
+  }
+  return true;
+}
+
+function isDelimCell(cell: string): boolean {
+  let start = 0;
+  let end = cell.length;
+  while (start < end && (cell[start] === " " || cell[start] === "\t")) start++;
+  while (end > start && (cell[end - 1] === " " || cell[end - 1] === "\t")) end--;
+  if (cell[start] === ":") start++;
+  if (cell[end - 1] === ":") end--;
+  if (end - start < 1) return false;
+  for (let i = start; i < end; i++) {
+    if (cell[i] !== "-") return false;
+  }
+  return true;
+}
+
+/**
+ * Split a table row line into trimmed cells.
+ *
+ * @param line - Raw row line, with or without outer pipes.
+ * @returns Cells in order.
+ */
+export function splitTableRow(line: string): string[] {
+  let text = stripEdgeSpaces(line);
+  if (text.startsWith("|")) text = text.slice(1);
+  if (text.endsWith("|")) text = text.slice(0, -1);
+  return text.split("|").map(stripEdgeSpaces);
+}
+
+function stripEdgeSpaces(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && (text[start] === " " || text[start] === "\t")) start++;
+  while (end > start && (text[end - 1] === " " || text[end - 1] === "\t")) end--;
+  return text.slice(start, end);
+}
+
+/**
+ * Horizontal alignment parsed from a table delimiter cell.
+ */
+export type TableAlignment = "left" | "center" | "right" | null;
+
+/**
+ * Parse column alignment from a delimiter cell.
+ *
+ * @param cell - Raw delimiter cell (dashes with optional edge colons).
+ * @returns The alignment, or null for none.
+ */
+export function parseTableAlignment(cell: string): TableAlignment {
+  const trimmed = stripEdgeSpaces(cell);
+  const left = trimmed.startsWith(":");
+  const right = trimmed.endsWith(":");
+  if (left && right) return "center";
+  if (right) return "right";
+  if (left) return "left";
+  return null;
 }

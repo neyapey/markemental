@@ -1,8 +1,7 @@
 import { HTMLTarget } from "../api/target";
 import { MarkdownRenderer } from "../api/renderer";
-import type { ParseFragment } from "./internal/fragments";
 import { CommonMarkState } from "./internal/parser-state";
-import { ListStack, renderLeafBlock } from "./internal/render-shared";
+import { FragmentApplier } from "./internal/render-shared";
 
 /**
  * Renderer for CommonMark.
@@ -10,9 +9,9 @@ import { ListStack, renderLeafBlock } from "./internal/render-shared";
  * @remarks
  * Constructed with its target and config. Feed it lines with
  * {@link CommonMarkRenderer.writeLine}; it holds its own parse state and
- * writes finished blocks to the target as they complete. An internal list
- * stack tracks open lists so items — including nested ones — append to
- * the right container as they arrive.
+ * writes finished blocks to the target as they complete. Containers —
+ * quotes, lists, items — stream open content as it completes, while leaf
+ * blocks hold back until more input or the stream flush decides them.
  *
  * The renderer never touches the DOM: it builds everything through the
  * write-only target, so the same renderer drives live pages, simulated
@@ -25,7 +24,7 @@ export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererCo
   #target: HTMLTarget;
   #config: CommonMarkRendererConfig;
   #state: CommonMarkState;
-  #lists: ListStack;
+  #apply: FragmentApplier;
 
   /**
    * @param target - Destination for rendered output, from `createDOMTarget`
@@ -35,8 +34,8 @@ export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererCo
   constructor(target: HTMLTarget, config: CommonMarkRendererConfig = {}) {
     this.#target = target;
     this.#config = config;
-    this.#state = new CommonMarkState((fragment) => this.#applyFragment(fragment));
-    this.#lists = new ListStack(target, false);
+    this.#apply = new FragmentApplier(target, false, (label) => this.#state.getRef(label));
+    this.#state = new CommonMarkState((fragment) => this.#apply.apply(fragment));
   }
 
   /**
@@ -81,6 +80,7 @@ export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererCo
   async flush(): Promise<void> {
     this.#target.batch(() => this.#state.flush());
     await this.#target.flush();
+    this.#apply.release();
   }
 
   /**
@@ -90,27 +90,6 @@ export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererCo
    */
   setConfig(config: CommonMarkRendererConfig): void {
     this.#config = config;
-  }
-
-  #applyFragment(fragment: ParseFragment): void {
-    switch (fragment.kind) {
-      case "block":
-        renderLeafBlock(this.#target, fragment.block, false);
-        break;
-      case "listStart":
-        this.#lists.openList(fragment.ordered);
-        break;
-      case "listItem":
-        this.#lists.addItem(fragment.text);
-        break;
-      case "listEnd":
-        this.#lists.closeList();
-        break;
-      default:
-        // Table fragments never reach CommonMark: CommonMarkState never
-        // emits them.
-        break;
-    }
   }
 }
 

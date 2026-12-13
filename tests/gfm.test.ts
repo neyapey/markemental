@@ -58,7 +58,7 @@ describe("gfm graceful degradation", () => {
   it("renders table syntax as a literal paragraph under CommonMark", async () => {
     const { document, target, html } = makeTestDom();
     await writeAll(createCommonMarkStream({ container: target, document }), ["| a | b |\n|---|---|\n| 1 | 2 |\n"]);
-    expect(html()).toBe("<p>| a | b | |---|---| | 1 | 2 |</p>");
+    expect(html()).toBe("<p>| a | b |\n|---|---|\n| 1 | 2 |</p>");
   });
 
   it("keeps CommonMark blocks working under GFM", async () => {

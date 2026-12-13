@@ -31,12 +31,33 @@ export function escapeHTML(text: string): string {
   if (typeof bun?.escapeHTML === "function") {
     return (bun.escapeHTML as (value: string) => string)(text);
   }
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#x27;");
+  let out = "";
+  let run = 0;
+  const flush = (to: number): void => {
+    if (run < to) out += text.slice(run, to);
+  };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i] as string;
+    const entity =
+      ch === "&"
+        ? "&amp;"
+        : ch === "<"
+          ? "&lt;"
+          : ch === ">"
+            ? "&gt;"
+            : ch === '"'
+              ? "&quot;"
+              : ch === "'"
+                ? "&#x27;"
+                : null;
+    if (entity === null) continue;
+    flush(i);
+    out += entity;
+    run = i + 1;
+  }
+  if (run === 0) return text;
+  flush(text.length);
+  return out;
 }
 
 /**

@@ -1,167 +1,895 @@
-import { HTMLTarget, NodeId } from "../../../api/target";
+import {
+  cleanUrl,
+  isAllowedUrl,
+  isAsciiLetterCp,
+  isAsciiPunctCp,
+  isDigitCp,
+  isUnicodePunctCp,
+  isUnicodeWhitespaceCp,
+  matchEntity,
+  normalizeLabel,
+  prevCodePoint,
+  readCodePoint,
+} from "./text";
 
-const ESCAPABLE_RE = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/;
-const AUTOLINK_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:[^<>\s]*$/;
-const ALNUM_RE = /[A-Za-z0-9]/;
+/**
+ * Parsed inline content: text, code, emphasis, links, images, breaks.
+ *
+ * @remarks
+ * Internal to the built-in renderers. Inlines never span blocks, so one
+ * node list per leaf block bounds memory by block size.
+ *
+ * @internal
+ */
+export type InlineNode =
+  | { kind: "text"; text: string }
+  | { kind: "code"; text: string }
+  | { kind: "em"; children: InlineNode[] }
+  | { kind: "strong"; children: InlineNode[] }
+  | { kind: "del"; children: InlineNode[] }
+  | { kind: "link"; dest: string; title: string | null; children: InlineNode[] }
+  | { kind: "image"; dest: string; title: string | null; alt: string }
+  | { kind: "br" }
+  | { kind: "softbreak" };
 
-interface LinkMatch {
-  label: string;
-  href: string;
+/**
+ * A reference definition as stored by the block parser: raw destination
+ * and title with escapes and entities still encoded.
+ *
+ * @internal
+ */
+export interface InlineReference {
+  /** Raw destination (link text form). */
+  dest: string;
+  /** Raw title without its quotes, or null when absent. */
+  title: string | null;
+}
+
+/**
+ * Options for inline parsing.
+ *
+ * @internal
+ */
+export interface InlineOptions {
+  /** Enable GFM-only inlines (strikethrough). */
+  gfm: boolean;
+  /** Honor hard breaks (two spaces, backslash-newline). Headings pass false. */
+  hardBreaks: boolean;
+  /** Look up a normalized reference label; null when undefined. */
+  resolveRef: (label: string) => InlineReference | null;
+}
+
+/**
+ * Parsed inlines plus the normalized labels that were looked up but are
+ * not (yet) defined, so the renderer can retain the block for forward
+ * reference correction.
+ *
+ * @internal
+ */
+export interface InlineResult {
+  /** Parsed nodes in order. */
+  nodes: InlineNode[];
+  /** Normalized labels without a definition so far. */
+  unresolved: string[];
+}
+
+interface Bracket {
+  isImage: boolean;
+  active: boolean;
+  contentStart: number;
+  outIndex: number;
+  delimCount: number;
+}
+
+interface Delimiter {
+  char: string;
+  length: number;
+  node: { kind: "text"; text: string };
+  canOpen: boolean;
+  canClose: boolean;
+}
+
+interface InlineTail {
+  dest: string;
+  title: string | null;
   end: number;
 }
 
-/** Parse `[label](href)` at `text[start]` (which must be `[`). */
-function tryParseLink(text: string, start: number): LinkMatch | null {
-  const labelEnd = text.indexOf("]", start + 1);
-  if (labelEnd === -1 || text[labelEnd + 1] !== "(") return null;
-  const label = text.slice(start + 1, labelEnd);
-  if (label.includes("[") || label.includes("\n")) return null;
-  const hrefEnd = text.indexOf(")", labelEnd + 2);
-  if (hrefEnd === -1) return null;
-  const inside = text.slice(labelEnd + 2, hrefEnd).trim();
-  if (inside === "") return null;
-  // Allow `href "title"` but reject other whitespace.
-  if (/\s/.test(inside) && !/^<?\S+>?\s+"[^"]*"$/.test(inside)) return null;
-  const href = inside.replace(/^<(.*)>$/, "$1").split(/\s+/)[0] as string;
-  return { label, href, end: hrefEnd + 1 };
+/**
+ * Decode backslash escapes and entities in destinations, titles, and fence
+ * info strings. Backslash before punctuation yields the punctuation;
+ * anything else stays literal.
+ *
+ * @param raw - Raw text.
+ * @returns The decoded text.
+ */
+export function decodeEscapesAndEntities(raw: string): string {
+  let out = "";
+  let i = 0;
+  while (i < raw.length) {
+    const ch = raw[i] as string;
+    if (ch === "\\" && i + 1 < raw.length && isAsciiPunctCp(raw.charCodeAt(i + 1))) {
+      out += raw[i + 1];
+      i += 2;
+      continue;
+    }
+    if (ch === "&") {
+      const entity = matchEntity(raw, i);
+      if (entity !== null) {
+        out += entity.text;
+        i = entity.end;
+        continue;
+      }
+    }
+    out += ch;
+    i++;
+  }
+  return out;
 }
 
-interface EmphasisToken {
-  marker: string;
-  tag: string;
-  underscore: boolean;
+/** Render nodes to plain text for image alt attributes. */
+function plainText(nodes: InlineNode[]): string {
+  let out = "";
+  for (const node of nodes) {
+    switch (node.kind) {
+      case "text":
+      case "code":
+        out += node.text;
+        break;
+      case "em":
+      case "strong":
+      case "del":
+      case "link":
+        out += plainText(node.children);
+        break;
+      case "image":
+        out += node.alt;
+        break;
+      case "br":
+      case "softbreak":
+        out += "\n";
+        break;
+    }
+  }
+  return out;
 }
 
-/** Match an emphasis opener at position `i`, if any. */
-function matchEmphasis(text: string, i: number, gfm: boolean): EmphasisToken | null {
-  if (gfm && text.startsWith("~~", i)) return { marker: "~~", tag: "del", underscore: false };
-  if (text.startsWith("**", i)) return { marker: "**", tag: "strong", underscore: false };
-  if (text.startsWith("__", i)) return { marker: "__", tag: "strong", underscore: true };
-  if (text[i] === "*") return { marker: "*", tag: "em", underscore: false };
-  if (text[i] === "_") {
-    // Single underscores inside words are literal (snake_case stays intact).
-    if (i > 0 && ALNUM_RE.test(text[i - 1] as string)) return null;
-    return { marker: "_", tag: "em", underscore: true };
+class InlineParser {
+  #src: string;
+  #options: InlineOptions;
+  #out: InlineNode[] = [];
+  #brackets: Bracket[] = [];
+  #delims: Delimiter[] = [];
+  #unresolved = new Set<string>();
+  #sealed = false;
+
+  constructor(src: string, options: InlineOptions) {
+    this.#src = src;
+    this.#options = options;
+  }
+
+  parse(): InlineResult {
+    let i = 0;
+    while (i < this.#src.length) {
+      i = this.#step(i);
+    }
+    // Unclosed brackets stay literal; insert innermost first so recorded
+    // indexes stay valid.
+    for (let b = this.#brackets.length - 1; b >= 0; b--) {
+      const bracket = this.#brackets[b] as Bracket;
+      this.#out.splice(bracket.outIndex, 0, {
+        kind: "text",
+        text: bracket.isImage ? "![" : "[",
+      });
+    }
+    this.#brackets.length = 0;
+    processEmphasis(this.#out, this.#delims);
+    return { nodes: this.#out, unresolved: [...this.#unresolved] };
+  }
+
+  #step(i: number): number {
+    const ch = this.#src[i] as string;
+    if (ch === "\\") return this.#backslash(i);
+    if (ch === "`") return this.#codeSpan(i);
+    if (ch === "*" || ch === "_") return this.#emphasisRun(i);
+    if (ch === "~" && this.#options.gfm) return this.#emphasisRun(i);
+    if (ch === "[") return this.#openBracket(i, false);
+    if (ch === "]") return this.#closeBracket(i);
+    if (ch === "<") return this.#angle(i);
+    if (ch === "&") return this.#entity(i);
+    if (ch === "\n") return this.#newline(i);
+    if (ch === "!") return this.#bang(i);
+    this.#pushText(ch);
+    return i + 1;
+  }
+
+  #pushText(text: string): void {
+    // Delimiter runs own their text nodes for later truncation; nothing
+    // ever merges into them.
+    if (!this.#sealed) {
+      const last = this.#out[this.#out.length - 1];
+      if (last !== undefined && last.kind === "text") {
+        last.text += text;
+        return;
+      }
+    }
+    this.#sealed = false;
+    this.#out.push({ kind: "text", text });
+  }
+
+  #literal(i: number, text: string): number {
+    this.#pushText(text);
+    return i + text.length;
+  }
+
+  #backslash(i: number): number {
+    const next = this.#src[i + 1];
+    if (next === "\n") {
+      if (this.#options.hardBreaks) {
+        this.#out.push({ kind: "br" });
+        this.#sealed = false;
+        this.#pushText("\n");
+        return i + 2;
+      }
+      this.#pushText("\\");
+      return this.#newline(i + 1);
+    }
+    if (next !== undefined && isAsciiPunctCp(next.charCodeAt(0))) {
+      this.#pushText(next);
+      return i + 2;
+    }
+    this.#pushText("\\");
+    return i + 1;
+  }
+
+  #codeSpan(i: number): number {
+    let run = 0;
+    while (this.#src[i + run] === "`") run++;
+    let j = i + run;
+    let found = -1;
+    while (j < this.#src.length) {
+      if (this.#src[j] === "`") {
+        let closer = 0;
+        while (this.#src[j + closer] === "`") closer++;
+        if (closer === run) {
+          found = j;
+          break;
+        }
+        j += closer;
+      } else {
+        j++;
+      }
+    }
+    if (found === -1) {
+      this.#pushText(this.#src.slice(i, i + run));
+      return i + run;
+    }
+    let content = this.#src.slice(i + run, found).split("\n").join(" ");
+    if (
+      content.length >= 2 &&
+      content.startsWith(" ") &&
+      content.endsWith(" ") &&
+      content.trim() !== ""
+    ) {
+      content = content.slice(1, -1);
+    }
+    this.#out.push({ kind: "code", text: content });
+    return found + run;
+  }
+
+  #emphasisRun(i: number): number {
+    const char = this.#src[i] as string;
+    let run = 0;
+    while (this.#src[i + run] === char) run++;
+    const before = prevCodePoint(this.#src, i);
+    const afterCp = i + run < this.#src.length ? readCodePoint(this.#src, i + run).cp : null;
+    const beforeWs = before === null || isUnicodeWhitespaceCp(before);
+    const afterWs = afterCp === null || isUnicodeWhitespaceCp(afterCp);
+    const beforePunct = before !== null && isUnicodePunctCp(before);
+    const afterPunct = afterCp !== null && isUnicodePunctCp(afterCp);
+    const leftFlanking = !afterWs && (!afterPunct || beforeWs || beforePunct);
+    const rightFlanking = !beforeWs && (!beforePunct || afterWs || afterPunct);
+    let canOpen: boolean;
+    let canClose: boolean;
+    if (char === "_") {
+      canOpen = leftFlanking && (!rightFlanking || beforePunct);
+      canClose = rightFlanking && (!leftFlanking || afterPunct);
+    } else if (char === "~") {
+      canOpen = true;
+      canClose = true;
+    } else {
+      canOpen = leftFlanking;
+      canClose = rightFlanking;
+    }
+    const node: { kind: "text"; text: string } = { kind: "text", text: char.repeat(run) };
+    this.#out.push(node);
+    this.#sealed = true;
+    if (canOpen || canClose) {
+      this.#delims.push({ char, length: run, node, canOpen, canClose });
+    }
+    return i + run;
+  }
+
+  #isEscaped(at: number): boolean {
+    let slashes = 0;
+    let j = at - 1;
+    while (j >= 0 && this.#src[j] === "\\") {
+      slashes++;
+      j--;
+    }
+    return slashes % 2 === 1;
+  }
+
+  #bang(i: number): number {
+    // `![` opens an image bracket; anything else is a literal `!`. An
+    // escaped `\!` never reaches here as a pair: the backslash step emits
+    // the `!` first, so the `[` opens a plain link bracket.
+    if (this.#src[i + 1] === "[") return this.#openBracket(i + 1, true);
+    this.#pushText("!");
+    return i + 1;
+  }
+
+  #openBracket(i: number, isImage: boolean): number {
+    // The bracket stays unemitted: link formation splices only the content,
+    // and a literal outcome inserts the bracket back at the recorded index.
+    // Sealed so content starts a fresh node: without it, content would merge
+    // into preceding text and the splice would come up empty.
+    this.#sealed = true;
+    this.#brackets.push({
+      isImage,
+      active: true,
+      contentStart: i + 1,
+      outIndex: this.#out.length,
+      delimCount: this.#delims.length,
+    });
+    return i + 1;
+  }
+
+  /** Insert a literal bracket pair back where a failed `]` match consumed it. */
+  #literalBracket(top: Bracket): void {
+    this.#out.splice(top.outIndex, 0, { kind: "text", text: top.isImage ? "![" : "[" });
+    this.#pushText("]");
+  }
+
+  #closeBracket(i: number): number {
+    const top = this.#brackets[this.#brackets.length - 1];
+    if (top === undefined) {
+      this.#pushText("]");
+      return i + 1;
+    }
+    this.#brackets.pop();
+    if (!top.active) {
+      this.#literalBracket(top);
+      return i + 1;
+    }
+    // Inline link or image: `(` must follow immediately.
+    if (this.#src[i + 1] === "(") {
+      const tail = parseInlineTail(this.#src, i + 1);
+      if (tail !== null) {
+        this.#formLink(top, cleanUrl(decodeEscapesAndEntities(tail.dest)), decodeTitle(tail.title));
+        return tail.end;
+      }
+    }
+    // Reference link, collapsed link, or shortcut. A parsed label resolves
+    // on its own; anything else falls back to the raw bracket text, so a
+    // failed inline tail still allows a shortcut (and an invalid label
+    // shape rescans as new brackets).
+    const after = this.#src[i + 1] === "[" ? parseLinkLabel(this.#src, i + 1) : null;
+    if (after !== null && after.text !== "" && !validLabelContent(after.text)) {
+      this.#literalBracket(top);
+      return i + 1;
+    }
+    const raw = after !== null && after.text !== "" ? after.text : this.#src.slice(top.contentStart, i);
+    const end = after !== null ? after.end : i + 1;
+    if (validLabelContent(raw)) {
+      const ref = this.#options.resolveRef(normalizeLabel(raw));
+      if (ref !== null) {
+        this.#formLink(top, cleanUrl(decodeEscapesAndEntities(ref.dest)), decodeTitle(ref.title));
+        return end;
+      }
+      this.#unresolved.add(normalizeLabel(raw));
+    }
+    this.#literalBracket(top);
+    return i + 1;
+  }
+
+  #formLink(top: Bracket, dest: string, title: string | null): void {
+    const children = this.#out.splice(top.outIndex);
+    const inner = this.#delims.splice(top.delimCount);
+    processEmphasis(children, inner);
+    if (!isAllowedUrl(dest)) {
+      // Disallowed destinations stay literal: links keep their children
+      // without the anchor; images keep their alt text. Outer brackets
+      // stay active, since no link formed to forbid them.
+      // TODO(sanitizer): support more schemes through careful filtering.
+      if (top.isImage) this.#out.push({ kind: "text", text: plainText(children) });
+      else for (const child of children) this.#out.push(child);
+      return;
+    }
+    if (top.isImage) {
+      this.#out.push({ kind: "image", dest, title, alt: plainText(children) });
+      return;
+    }
+    this.#out.push({ kind: "link", dest, title, children });
+    // Links may not contain other links: deactivate open link brackets.
+    // Image brackets stay active; descriptions may contain links.
+    for (const bracket of this.#brackets) {
+      if (!bracket.isImage) bracket.active = false;
+    }
+  }
+
+  #angle(i: number): number {
+    const close = this.#src.indexOf(">", i + 1);
+    if (close === -1) {
+      this.#pushText("<");
+      return i + 1;
+    }
+    const inner = this.#src.slice(i + 1, close);
+    const uri = matchUriAutolink(inner);
+    if (uri !== null) {
+      const dest = cleanUrl(uri);
+      if (isAllowedUrl(dest)) {
+        this.#out.push({ kind: "link", dest, title: null, children: [{ kind: "text", text: uri }] });
+        return close + 1;
+      }
+    }
+    // TODO(sanitizer): mailto: is not allowlisted yet, so email autolinks
+    // stay literal until the sanitizer supports them.
+    const email = matchEmailAutolink(inner);
+    if (email !== null && isAllowedUrl(`mailto:${email}`)) {
+      this.#out.push({
+        kind: "link",
+        dest: `mailto:${email}`,
+        title: null,
+        children: [{ kind: "text", text: email }],
+      });
+      return close + 1;
+    }
+    // Raw HTML is not recognized: anything else stays literal and the
+    // inside rescans as normal inline content.
+    // TODO(sanitizer): recognize and filter raw HTML tags here.
+    this.#pushText("<");
+    return i + 1;
+  }
+
+  #entity(i: number): number {
+    const entity = matchEntity(this.#src, i);
+    if (entity === null) {
+      this.#pushText("&");
+      return i + 1;
+    }
+    this.#pushText(entity.text);
+    return entity.end;
+  }
+
+  #newline(i: number): number {
+    let spaces = 0;
+    const last = this.#out[this.#out.length - 1];
+    if (last !== undefined && last.kind === "text") {
+      let end = last.text.length;
+      while (end > 0) {
+        const ch = last.text[end - 1] as string;
+        if (ch !== " " && ch !== "\t") break;
+        if (ch === " ") spaces++;
+        end--;
+      }
+      last.text = last.text.slice(0, end);
+      if (last.text === "") this.#out.pop();
+    }
+    // A hard break renders as `<br />` plus the line ending itself.
+    if (this.#options.hardBreaks && spaces >= 2) {
+      this.#out.push({ kind: "br" });
+      this.#sealed = false;
+      this.#pushText("\n");
+    } else this.#out.push({ kind: "softbreak" });
+    return i + 1;
+  }
+}
+
+/** Decode an optional raw title; null stays null. */
+function decodeTitle(raw: string | null): string | null {
+  return raw === null ? null : decodeEscapesAndEntities(raw);
+}
+
+/**
+ * Skip spaces and tabs plus up to one line ending (a link gap). Shared by
+ * inline links and reference definitions, whose separators match.
+ *
+ * @param src - Text to scan.
+ * @param i - Offset to start from.
+ * @returns The offset past the gap, or -1 when a second line ending intrudes.
+ */
+export function skipLinkGap(src: string, i: number): number {
+  while (src[i] === " " || src[i] === "\t") i++;
+  if (src[i] === "\n") {
+    i++;
+    while (src[i] === " " || src[i] === "\t") i++;
+    if (src[i] === "\n") return -1;
+  }
+  return i;
+}
+
+/**
+ * Scan a `<...>` link destination at `<`: no line endings, no unescaped
+ * angle brackets inside. Escapes ride along raw for later decoding.
+ *
+ * @param src - Text to scan.
+ * @param i - Offset of `<`.
+ * @returns Raw destination and end offset, or null.
+ */
+export function scanPointyDest(src: string, i: number): { raw: string; end: number } | null {
+  let j = i + 1;
+  while (j < src.length) {
+    const ch = src[j] as string;
+    if (ch === "\\" && j + 1 < src.length && isAsciiPunctCp(src.charCodeAt(j + 1))) {
+      j += 2;
+      continue;
+    }
+    if (ch === "\n" || ch === "<") return null;
+    if (ch === ">") return { raw: src.slice(i + 1, j), end: j + 1 };
+    j++;
   }
   return null;
 }
 
-/** Find the closing marker, skipping `_` closers inside words. */
-function findEmphasisClose(text: string, from: number, token: EmphasisToken): number {
-  let at = text.indexOf(token.marker, from);
-  while (at !== -1 && token.underscore) {
-    const next = text[at + token.marker.length];
-    if (next === undefined || !ALNUM_RE.test(next)) return at;
-    at = text.indexOf(token.marker, at + 1);
+/**
+ * Scan a bare link destination: no spaces or controls, balanced unescaped
+ * parentheses. Stops at (rather than failing on) the first separator.
+ *
+ * @param src - Text to scan.
+ * @param i - Offset to start from.
+ * @returns Raw destination and end offset, or null when empty or unbalanced.
+ */
+export function scanBareDest(src: string, i: number): { raw: string; end: number } | null {
+  let j = i;
+  let depth = 0;
+  while (j < src.length) {
+    const ch = src[j] as string;
+    const cp = src.charCodeAt(j);
+    if (ch === "\\" && j + 1 < src.length && isAsciiPunctCp(src.charCodeAt(j + 1))) {
+      j += 2;
+      continue;
+    }
+    if (ch === "(") {
+      depth++;
+      j++;
+      continue;
+    }
+    if (ch === ")") {
+      if (depth === 0) break;
+      depth--;
+      j++;
+      continue;
+    }
+    if (cp <= 0x20 || cp === 0x7f) break;
+    j++;
   }
-  return at;
-}
-
-/** Append a text node to the parent unless the run is empty. */
-function appendText(target: HTMLTarget, parentId: NodeId, text: string): void {
-  if (text !== "") target.appendText(parentId, text);
+  if (j === i || depth !== 0) return null;
+  return { raw: src.slice(i, j), end: j };
 }
 
 /**
- * Parse one line of inline markdown (code spans, emphasis, links, images,
- * autolinks, and GFM strikethrough when `gfm` is set) into the target.
+ * Scan a link title at its opening quote (`"`, `'`, or `(`). Titles may
+ * span line endings; escapes ride along raw for later decoding.
  *
- * @param target - Target receiving the parsed nodes.
- * @param parentId - Node the inlines append to.
- * @param text - Source text for one line.
- * @param gfm - Enable GFM-only inlines (strikethrough).
+ * @param src - Text to scan.
+ * @param i - Offset of the opening quote.
+ * @returns Raw title and end offset, or null.
  */
-export function appendInline(target: HTMLTarget, parentId: NodeId, text: string, gfm: boolean): void {
+export function scanLinkTitle(src: string, i: number): { raw: string; end: number } | null {
+  const quote = src[i] as string;
+  if (quote !== '"' && quote !== "'" && quote !== "(") return null;
+  const closer = quote === "(" ? ")" : quote;
+  let j = i + 1;
+  while (j < src.length) {
+    const ch = src[j] as string;
+    if (ch === "\\" && j + 1 < src.length && isAsciiPunctCp(src.charCodeAt(j + 1))) {
+      j += 2;
+      continue;
+    }
+    if (ch === closer) return { raw: src.slice(i + 1, j), end: j + 1 };
+    if (quote === "(" && (ch === "(" || ch === ")")) return null;
+    j++;
+  }
+  return null;
+}
+
+/**
+ * Parse an inline link tail (`(dest "title")`) at the opening paren.
+ *
+ * @param src - Text to scan.
+ * @param paren - Offset of `(`.
+ * @returns Raw destination and title plus the end offset, or null.
+ */
+export function parseInlineTail(src: string, paren: number): InlineTail | null {
+  let j = skipLinkGap(src, paren + 1);
+  if (j === -1) return null;
+  if (src[j] === ")") return { dest: "", title: null, end: j + 1 };
+  let dest: string;
+  if (src[j] === "<") {
+    const pointy = scanPointyDest(src, j);
+    if (pointy === null) return null;
+    dest = pointy.raw;
+    j = pointy.end;
+  } else {
+    const bare = scanBareDest(src, j);
+    if (bare === null) return null;
+    dest = bare.raw;
+    j = bare.end;
+  }
+  const gapEnd = skipLinkGap(src, j);
+  if (gapEnd === -1) return null;
+  if (src[gapEnd] === ")") return { dest, title: null, end: gapEnd + 1 };
+  // A title needs separating whitespace from the destination.
+  if (gapEnd === j) return null;
+  const title = scanLinkTitle(src, gapEnd);
+  if (title === null) return null;
+  const tailEnd = skipLinkGap(src, title.end);
+  if (tailEnd === -1 || src[tailEnd] !== ")") return null;
+  return { dest, title: title.raw, end: tailEnd + 1 };
+}
+
+export interface LinkLabel {
+  /** Raw label text between the brackets. */
+  text: string;
+  /** Offset just past `]`. */
+  end: number;
+}
+
+/**
+ * Parse a link label at `[`: no unescaped brackets inside, must close.
+ *
+ * @param src - Text to scan.
+ * @param open - Offset of `[`.
+ * @returns The raw label and end offset, or null for no label shape.
+ */
+export function parseLinkLabel(src: string, open: number): LinkLabel | null {
+  let j = open + 1;
+  while (j < src.length) {
+    const ch = src[j] as string;
+    if (ch === "\\" && j + 1 < src.length) {
+      j += 2;
+      continue;
+    }
+    if (ch === "[" || ch === "]") break;
+    j++;
+  }
+  if (src[j] !== "]") return null;
+  return { text: src.slice(open + 1, j), end: j + 1 };
+}
+
+/**
+ * Whether raw label content can resolve: at most 999 characters, at least
+ * one beyond spaces, tabs, and line endings, and no unescaped brackets.
+ *
+ * @param raw - Raw label without its brackets.
+ * @returns True when the label may match a definition.
+ */
+export function validLabelContent(raw: string): boolean {
+  if (raw.length === 0 || raw.length > 999) return false;
+  let seen = false;
   let i = 0;
-  let literal = "";
-  const flushLiteral = (): void => {
-    appendText(target, parentId, literal);
-    literal = "";
-  };
-  while (i < text.length) {
-    const ch = text[i] as string;
-    if (ch === "\\" && i + 1 < text.length && ESCAPABLE_RE.test(text[i + 1] as string)) {
-      literal += text[i + 1];
+  while (i < raw.length) {
+    const ch = raw[i] as string;
+    if (ch === "\\" && i + 1 < raw.length) {
+      seen = true;
       i += 2;
       continue;
     }
-    if (ch === "`") {
-      const run = /^`+/.exec(text.slice(i)) as RegExpExecArray;
-      const close = text.indexOf(run[0], i + run[0].length);
-      if (close !== -1) {
-        flushLiteral();
-        target.append(parentId, "code", text.slice(i + run[0].length, close));
-        i = close + run[0].length;
-        continue;
-      }
-      literal += ch;
-      i++;
-      continue;
-    }
-    if (ch === "!" && text[i + 1] === "[") {
-      const link = tryParseLink(text, i + 1);
-      if (link && link.href !== "") {
-        flushLiteral();
-        target.appendEmpty(parentId, "img", { src: link.href, alt: link.label });
-        i = link.end;
-        continue;
-      }
-    }
-    if (ch === "[") {
-      const link = tryParseLink(text, i);
-      if (link) {
-        flushLiteral();
-        const anchor = target.appendEmpty(parentId, "a", { href: link.href });
-        appendInline(target, anchor, link.label, gfm);
-        i = link.end;
-        continue;
-      }
-      literal += ch;
-      i++;
-      continue;
-    }
-    if (ch === "<") {
-      // TODO: detect and parse raw HTML (inline tags here, block-level tags
-      // in the block parser) instead of leaving non-autolinks literal.
-      const end = text.indexOf(">", i + 1);
-      if (end !== -1 && AUTOLINK_RE.test(text.slice(i + 1, end))) {
-        flushLiteral();
-        const href = text.slice(i + 1, end);
-        target.append(parentId, "a", href, { href });
-        i = end + 1;
-        continue;
-      }
-      literal += ch;
-      i++;
-      continue;
-    }
-    const token = matchEmphasis(text, i, gfm);
-    if (token) {
-      const close = findEmphasisClose(text, i + token.marker.length, token);
-      if (close !== -1 && close > i + token.marker.length) {
-        flushLiteral();
-        const el = target.appendEmpty(parentId, token.tag);
-        appendInline(target, el, text.slice(i + token.marker.length, close), gfm);
-        i = close + token.marker.length;
-        continue;
-      }
-      literal += token.marker;
-      i += token.marker.length;
-      continue;
-    }
-    literal += ch;
+    if (ch === "[" || ch === "]") return false;
+    if (ch !== " " && ch !== "\t" && ch !== "\n") seen = true;
     i++;
   }
-  flushLiteral();
+  return seen;
+}
+
+function isSchemeChar(cp: number): boolean {
+  return (
+    (cp >= 0x41 && cp <= 0x5a) ||
+    (cp >= 0x61 && cp <= 0x7a) ||
+    (cp >= 0x30 && cp <= 0x39) ||
+    cp === 0x2b ||
+    cp === 0x2e ||
+    cp === 0x2d
+  );
 }
 
 /**
- * Split a paragraph line into text plus a trailing hard break marker.
+ * Match a URI autolink body: a 2–32 character scheme, a colon, and zero or
+ * more characters beyond controls, space, and angle brackets.
  *
- * @param line - Raw paragraph line.
- * @returns Text without the break marker, and whether one was present.
+ * @param inner - Text between `<` and `>`.
+ * @returns The URI, or null when the body is not one.
  */
-export function splitHardBreak(line: string): { text: string; hardBreak: boolean } {
-  const hardBreak = / {2,}$/.test(line);
-  return { text: hardBreak ? line.replace(/ {2,}$/, "") : line, hardBreak };
+export function matchUriAutolink(inner: string): string | null {
+  if (inner.length === 0 || !isAsciiLetterCp(inner.charCodeAt(0))) return null;
+  let i = 1;
+  while (i < inner.length && isSchemeChar(inner.charCodeAt(i))) i++;
+  if (i < 2 || i > 32 || inner[i] !== ":") return null;
+  for (let j = i + 1; j < inner.length; j++) {
+    const cp = inner.charCodeAt(j);
+    if (cp <= 0x20 || cp === 0x7f || cp === 0x3c || cp === 0x3e) return null;
+  }
+  return inner;
 }
+
+function isEmailLocalChar(cp: number): boolean {
+  return (
+    (cp >= 0x41 && cp <= 0x5a) ||
+    (cp >= 0x61 && cp <= 0x7a) ||
+    (cp >= 0x30 && cp <= 0x39) ||
+    cp === 0x2e ||
+    cp === 0x21 ||
+    (cp >= 0x23 && cp <= 0x27) ||
+    cp === 0x2a ||
+    cp === 0x2b ||
+    cp === 0x2f ||
+    cp === 0x3d ||
+    cp === 0x3f ||
+    cp === 0x5e ||
+    cp === 0x5f ||
+    cp === 0x60 ||
+    (cp >= 0x7b && cp <= 0x7e) ||
+    cp === 0x2d
+  );
+}
+
+function scanDomainLabel(inner: string, i: number): number {
+  const start = i;
+  if (i >= inner.length) return -1;
+  const first = inner.charCodeAt(i);
+  const firstOk = isAsciiLetterCp(first) || isDigitCp(first);
+  if (!firstOk) return -1;
+  i++;
+  while (i < inner.length) {
+    const cp = inner.charCodeAt(i);
+    if (isAsciiLetterCp(cp) || isDigitCp(cp) || cp === 0x2d) i++;
+    else break;
+  }
+  if (i - start > 63) return -1;
+  if (inner.charCodeAt(i - 1) === 0x2d) return -1;
+  return i;
+}
+
+/**
+ * Match an email autolink body per the HTML5 email grammar.
+ *
+ * @param inner - Text between `<` and `>`.
+ * @returns The address, or null when the body is not one.
+ */
+export function matchEmailAutolink(inner: string): string | null {
+  let i = 0;
+  while (i < inner.length && isEmailLocalChar(inner.charCodeAt(i))) i++;
+  if (i === 0 || inner[i] !== "@") return null;
+  i++;
+  i = scanDomainLabel(inner, i);
+  if (i === -1) return null;
+  while (inner[i] === ".") {
+    i = scanDomainLabel(inner, i + 1);
+    if (i === -1) return null;
+  }
+  return i === inner.length ? inner : null;
+}
+
+interface MutableDelimiter {
+  char: string;
+  length: number;
+  origLength: number;
+  node: { kind: "text"; text: string };
+  canOpen: boolean;
+  canClose: boolean;
+  dead: boolean;
+}
+
+function bottomIndex(char: string, canOpen: boolean, origLength: number): number {
+  const base = char === "_" ? 0 : char === "*" ? 6 : 12;
+  return base + (canOpen ? 3 : 0) + (origLength % 3);
+}
+
+/**
+ * Resolve emphasis in a node list against its delimiter runs, wrapping
+ * matched spans in place. Runs that never match stay literal text.
+ *
+ * @param nodes - Nodes to rewrite in place.
+ * @param delims - Delimiter runs in source order.
+ */
+export function processEmphasis(
+  nodes: InlineNode[],
+  delims: Array<Delimiter | MutableDelimiter>,
+): void {
+  const runs: MutableDelimiter[] = delims.map((d) => ({
+    char: d.char,
+    length: d.length,
+    origLength: (d as MutableDelimiter).origLength ?? d.length,
+    node: d.node,
+    canOpen: d.canOpen,
+    canClose: d.canClose,
+    dead: false,
+  }));
+  // Lower bounds per (char, can-open, length mod 3): a failed closer proves
+  // same-class followers need not look beneath it.
+  const bottoms: Array<MutableDelimiter | null> = [];
+  for (let k = 0; k < 18; k++) bottoms.push(null);
+  let closerIdx = 0;
+  while (closerIdx < runs.length) {
+    const closer = runs[closerIdx] as MutableDelimiter;
+    if (closer.dead || !closer.canClose) {
+      closerIdx++;
+      continue;
+    }
+    const bottom = bottoms[bottomIndex(closer.char, closer.canOpen, closer.origLength)];
+    let openerIdx = closerIdx - 1;
+    let odd = false;
+    while (openerIdx >= 0) {
+      const opener = runs[openerIdx] as MutableDelimiter;
+      if (opener === bottom || opener.dead) {
+        if (opener === bottom) break;
+        openerIdx--;
+        continue;
+      }
+      odd =
+        (closer.canOpen || opener.canClose) &&
+        closer.origLength % 3 !== 0 &&
+        (opener.origLength + closer.origLength) % 3 === 0;
+      // Strikethrough only ever consumes pairs; lone `~` runs never match.
+      const pairOk = closer.char !== "~" || (opener.length >= 2 && closer.length >= 2);
+      if (opener.char === closer.char && opener.canOpen && !odd && pairOk) break;
+      openerIdx--;
+    }
+    if (openerIdx < 0 || runs[openerIdx] === bottom) {
+      bottoms[bottomIndex(closer.char, closer.canOpen, closer.origLength)] =
+        closerIdx > 0 ? (runs[closerIdx - 1] as MutableDelimiter) : null;
+      if (!closer.canOpen) closer.dead = true;
+      closerIdx++;
+      continue;
+    }
+    const opener = runs[openerIdx] as MutableDelimiter;
+    const use = opener.length >= 2 && closer.length >= 2 ? 2 : 1;
+    const tag: "em" | "strong" | "del" = use === 2 ? (closer.char === "~" ? "del" : "strong") : "em";
+    const at = nodes.indexOf(opener.node);
+    const to = nodes.indexOf(closer.node);
+    opener.length -= use;
+    closer.length -= use;
+    opener.node.text = opener.node.text.slice(0, opener.node.text.length - use);
+    closer.node.text = closer.node.text.slice(0, closer.node.text.length - use);
+    const children = nodes.splice(at + 1, to - at - 1);
+    nodes.splice(at + 1, 0, { kind: tag, children } as InlineNode);
+    for (let k = openerIdx + 1; k < closerIdx; k++) (runs[k] as MutableDelimiter).dead = true;
+    if (opener.length === 0) {
+      nodes.splice(nodes.indexOf(opener.node), 1);
+      opener.dead = true;
+    }
+    if (closer.length === 0) {
+      nodes.splice(nodes.indexOf(closer.node), 1);
+      closer.dead = true;
+      closerIdx++;
+    }
+  }
+}
+
+function stripTrailingSpacesTabs(line: string): string {
+  let end = line.length;
+  while (end > 0) {
+    const ch = line[end - 1] as string;
+    if (ch !== " " && ch !== "\t") break;
+    end--;
+  }
+  return line.slice(0, end);
+}
+
+/**
+ * Parse block content lines into inline nodes. Lines join with line breaks;
+ * constructs may span them.
+ *
+ * @param lines - Content lines without line breaks.
+ * @param options - Flavor, breaks, and reference lookup.
+ * @returns Parsed nodes plus labels looked up but undefined.
+ */
+export function parseInlineLines(lines: string[], options: InlineOptions): InlineResult {
+  const kept = lines.map((line, at) =>
+    !options.hardBreaks || at === lines.length - 1 ? stripTrailingSpacesTabs(line) : line,
+  );
+  return new InlineParser(kept.join("\n"), options).parse();
+}
+
+

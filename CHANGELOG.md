@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Full CommonMark block and inline coverage in the CommonMark renderer: setext headings, reference links and images, fenced code with info strings, indented code, lazy quote continuation, multi-block list items with tight and loose rendering, emphasis with flanking rules, multi-line code spans, autolinks, entities, and hard and soft breaks. Raw HTML is escaped rather than passed through.
+- Spec conformance suite: all 652 CommonMark spec examples run under whole, per-line, and split writes, with the 72 raw-HTML examples and 7 non-allowlisted-scheme examples pinned as known deviations.
+
+### Changed
+
+- **BREAKING:** soft breaks now render as newlines instead of spaces.
+- **BREAKING:** lists now span blank lines as one loose list instead of splitting into separate lists.
+- **BREAKING:** finished blocks (headings, rules, closed fences) now render as they arrive instead of waiting for the next block; only blocks that can still grow hold back.
+
+### Security
+
+- Link and image destinations now allow only `http:`, `https:`, paths, queries, and fragments; other schemes stay literal text until the sanitizer supports them.
+
 ## [0.6.0] - 2026-12-12
 
 Baseline: this changelog starts at the current version. Earlier changes are not reconstructed here; see the git history.
