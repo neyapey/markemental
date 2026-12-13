@@ -156,6 +156,8 @@ npm test        # vitest run
 
 Contributing? Read [SPEC.md](SPEC.md) first: it is the normative specification — contracts, parsing rules, and the conformance expectations all changes must satisfy.
 
+User-visible changes are recorded in [CHANGELOG.md](CHANGELOG.md).
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
