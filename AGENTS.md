@@ -151,7 +151,7 @@ SPEC §12 defines conformance (fixtures, dual-target pattern, chunking-invarianc
 
 ### During
 - [ ] README samples are valid against the current API (copy-paste check). Limitations stay truthful. **Roadmap boxes are ticked only in the release commit (§12)**, so the README published to npm shows its own items as shipped. Branches and PRs do not tick them, unless the maintainer explicitly directs it for a specific change.
-- [ ] Only `dist`, `README.md`, `LICENSE` (plus the always-included `package.json`) ship to npm, so README must stand alone and must not assume readers have SPEC.md.
+- [ ] Only the `files` whitelist in `package.json` (plus the always-included `package.json` itself) ships to npm, so README must stand alone and must not assume readers have SPEC.md.
 
 ### After
 - [ ] Links and badges resolve. `npm run check` green (TSDoc affects `.d.ts`).
@@ -344,7 +344,7 @@ Publish only when **all** are true:
 - [ ] Finalize `CHANGELOG.md`: rename `[Unreleased]`, add the empty one, fix compare links (§11).
 - [ ] Tick the roadmap boxes in `README.md` for the items this release ships. This is the only README change allowed in the release commit.
 - [ ] One release commit containing **only** `package.json`, `package-lock.json`, `CHANGELOG.md` and, when roadmap boxes were ticked, `README.md`: `chore: bump version to X.Y.Z` (matches existing history). Any other file in the diff does not belong in it. Rerun `npm run check`.
-- [ ] Verify the tarball without publishing: `npm run build && npm pack --dry-run`. Contents must be only `dist/` (`index.js`, `index.cjs`, `index.d.ts`, `index.d.cts` and their `.map` files), `README.md`, `LICENSE`, `package.json` (11 files at 0.6.0). No `src/`, `tests/`, `SPEC.md`, `AGENTS.md`, `CHANGELOG.md`, `.github/`.
+- [ ] Verify the tarball without publishing: `npm run build && npm pack --dry-run`. Every listed file must fall under the `files` whitelist in `package.json`, plus the always-included `package.json` itself. No names or counts are written here — read the whitelist at release time, so this check cannot go stale when build outputs change. In particular: no `src/`, `tests/`, configs, `SPEC.md`, `AGENTS.md`, `CLAUDE.md`, `CHANGELOG.md`, or `.github/`.
 - [ ] Smoke-test both formats from `dist/`: `node -e "import('./dist/index.js').then(m=>console.log(Object.keys(m)))"` and `node -e "console.log(Object.keys(require('./dist/index.cjs')))"`. Exports match the intended public surface.
 - [ ] Create the local annotated tag (§11).
 - [ ] **[agent]** Stop and raise ACTION NEEDED (§0.1).
