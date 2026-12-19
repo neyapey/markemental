@@ -9,7 +9,6 @@ import {
   matchEntity,
   normalizeLabel,
   prevCodePoint,
-  readCodePoint,
 } from "./text";
 
 /**
@@ -84,9 +83,36 @@ interface Bracket {
 interface Delimiter {
   char: string;
   length: number;
+  origLength: number;
   node: { kind: "text"; text: string };
   canOpen: boolean;
   canClose: boolean;
+  dead: boolean;
+}
+
+const EMPTY_UNRESOLVED: string[] = [];
+
+function nextInlineSpecial(src: string, from: number, gfm: boolean): number {
+  const len = src.length;
+  for (let i = from; i < len; i++) {
+    const code = src.charCodeAt(i);
+    if (
+      code === 92 ||
+      code === 96 ||
+      code === 42 ||
+      code === 95 ||
+      code === 91 ||
+      code === 93 ||
+      code === 60 ||
+      code === 38 ||
+      code === 10 ||
+      code === 33 ||
+      (code === 126 && gfm)
+    ) {
+      return i;
+    }
+  }
+  return len;
 }
 
 interface InlineTail {
@@ -104,6 +130,7 @@ interface InlineTail {
  * @returns The decoded text.
  */
 export function decodeEscapesAndEntities(raw: string): string {
+  if (!raw.includes("\\") && !raw.includes("&")) return raw;
   let out = "";
   let i = 0;
   while (i < raw.length) {
@@ -160,7 +187,7 @@ class InlineParser {
   #out: InlineNode[] = [];
   #brackets: Bracket[] = [];
   #delims: Delimiter[] = [];
-  #unresolved = new Set<string>();
+  #unresolved: Set<string> | null = null;
   #sealed = false;
 
   constructor(src: string, options: InlineOptions) {
@@ -184,23 +211,28 @@ class InlineParser {
     }
     this.#brackets.length = 0;
     processEmphasis(this.#out, this.#delims);
-    return { nodes: this.#out, unresolved: [...this.#unresolved] };
+    return {
+      nodes: this.#out,
+      unresolved: this.#unresolved === null ? EMPTY_UNRESOLVED : [...this.#unresolved],
+    };
   }
 
   #step(i: number): number {
-    const ch = this.#src[i] as string;
-    if (ch === "\\") return this.#backslash(i);
-    if (ch === "`") return this.#codeSpan(i);
-    if (ch === "*" || ch === "_") return this.#emphasisRun(i);
-    if (ch === "~" && this.#options.gfm) return this.#emphasisRun(i);
-    if (ch === "[") return this.#openBracket(i, false);
-    if (ch === "]") return this.#closeBracket(i);
-    if (ch === "<") return this.#angle(i);
-    if (ch === "&") return this.#entity(i);
-    if (ch === "\n") return this.#newline(i);
-    if (ch === "!") return this.#bang(i);
-    this.#pushText(ch);
-    return i + 1;
+    const src = this.#src;
+    const code = src.charCodeAt(i);
+    if (code === 92) return this.#backslash(i);
+    if (code === 96) return this.#codeSpan(i);
+    if (code === 42 || code === 95) return this.#emphasisRun(i);
+    if (code === 126 && this.#options.gfm) return this.#emphasisRun(i);
+    if (code === 91) return this.#openBracket(i, false);
+    if (code === 93) return this.#closeBracket(i);
+    if (code === 60) return this.#angle(i);
+    if (code === 38) return this.#entity(i);
+    if (code === 10) return this.#newline(i);
+    if (code === 33) return this.#bang(i);
+    const end = nextInlineSpecial(src, i + 1, this.#options.gfm);
+    this.#pushText(src.slice(i, end));
+    return end;
   }
 
   #pushText(text: string): void {
@@ -282,7 +314,8 @@ class InlineParser {
     let run = 0;
     while (this.#src[i + run] === char) run++;
     const before = prevCodePoint(this.#src, i);
-    const afterCp = i + run < this.#src.length ? readCodePoint(this.#src, i + run).cp : null;
+    const afterIndex = i + run;
+    const afterCp = afterIndex < this.#src.length ? (this.#src.codePointAt(afterIndex) as number) : null;
     const beforeWs = before === null || isUnicodeWhitespaceCp(before);
     const afterWs = afterCp === null || isUnicodeWhitespaceCp(afterCp);
     const beforePunct = before !== null && isUnicodePunctCp(before);
@@ -305,7 +338,7 @@ class InlineParser {
     this.#out.push(node);
     this.#sealed = true;
     if (canOpen || canClose) {
-      this.#delims.push({ char, length: run, node, canOpen, canClose });
+      this.#delims.push({ char, length: run, origLength: run, node, canOpen, canClose, dead: false });
     }
     return i + run;
   }
@@ -382,12 +415,13 @@ class InlineParser {
     const raw = after !== null && after.text !== "" ? after.text : this.#src.slice(top.contentStart, i);
     const end = after !== null ? after.end : i + 1;
     if (validLabelContent(raw)) {
-      const ref = this.#options.resolveRef(normalizeLabel(raw));
+      const normalized = normalizeLabel(raw);
+      const ref = this.#options.resolveRef(normalized);
       if (ref !== null) {
         this.#formLink(top, cleanUrl(decodeEscapesAndEntities(ref.dest)), decodeTitle(ref.title));
         return end;
       }
-      this.#unresolved.add(normalizeLabel(raw));
+      (this.#unresolved ??= new Set()).add(normalized);
     }
     this.#literalBracket(top);
     return i + 1;
@@ -771,16 +805,6 @@ export function matchEmailAutolink(inner: string): string | null {
   return i === inner.length ? inner : null;
 }
 
-interface MutableDelimiter {
-  char: string;
-  length: number;
-  origLength: number;
-  node: { kind: "text"; text: string };
-  canOpen: boolean;
-  canClose: boolean;
-  dead: boolean;
-}
-
 function bottomIndex(char: string, canOpen: boolean, origLength: number): number {
   const base = char === "_" ? 0 : char === "*" ? 6 : 12;
   return base + (canOpen ? 3 : 0) + (origLength % 3);
@@ -791,28 +815,16 @@ function bottomIndex(char: string, canOpen: boolean, origLength: number): number
  * matched spans in place. Runs that never match stay literal text.
  *
  * @param nodes - Nodes to rewrite in place.
- * @param delims - Delimiter runs in source order.
+ * @param runs - Delimiter runs in source order.
  */
-export function processEmphasis(
-  nodes: InlineNode[],
-  delims: Array<Delimiter | MutableDelimiter>,
-): void {
-  const runs: MutableDelimiter[] = delims.map((d) => ({
-    char: d.char,
-    length: d.length,
-    origLength: (d as MutableDelimiter).origLength ?? d.length,
-    node: d.node,
-    canOpen: d.canOpen,
-    canClose: d.canClose,
-    dead: false,
-  }));
+export function processEmphasis(nodes: InlineNode[], runs: Delimiter[]): void {
   // Lower bounds per (char, can-open, length mod 3): a failed closer proves
   // same-class followers need not look beneath it.
-  const bottoms: Array<MutableDelimiter | null> = [];
+  const bottoms: Array<Delimiter | null> = [];
   for (let k = 0; k < 18; k++) bottoms.push(null);
   let closerIdx = 0;
   while (closerIdx < runs.length) {
-    const closer = runs[closerIdx] as MutableDelimiter;
+    const closer = runs[closerIdx] as Delimiter;
     if (closer.dead || !closer.canClose) {
       closerIdx++;
       continue;
@@ -821,7 +833,7 @@ export function processEmphasis(
     let openerIdx = closerIdx - 1;
     let odd = false;
     while (openerIdx >= 0) {
-      const opener = runs[openerIdx] as MutableDelimiter;
+      const opener = runs[openerIdx] as Delimiter;
       if (opener === bottom || opener.dead) {
         if (opener === bottom) break;
         openerIdx--;
@@ -838,12 +850,12 @@ export function processEmphasis(
     }
     if (openerIdx < 0 || runs[openerIdx] === bottom) {
       bottoms[bottomIndex(closer.char, closer.canOpen, closer.origLength)] =
-        closerIdx > 0 ? (runs[closerIdx - 1] as MutableDelimiter) : null;
+        closerIdx > 0 ? (runs[closerIdx - 1] as Delimiter) : null;
       if (!closer.canOpen) closer.dead = true;
       closerIdx++;
       continue;
     }
-    const opener = runs[openerIdx] as MutableDelimiter;
+    const opener = runs[openerIdx] as Delimiter;
     const use = opener.length >= 2 && closer.length >= 2 ? 2 : 1;
     const tag: "em" | "strong" | "del" = use === 2 ? (closer.char === "~" ? "del" : "strong") : "em";
     const at = nodes.indexOf(opener.node);
@@ -854,7 +866,7 @@ export function processEmphasis(
     closer.node.text = closer.node.text.slice(0, closer.node.text.length - use);
     const children = nodes.splice(at + 1, to - at - 1);
     nodes.splice(at + 1, 0, { kind: tag, children } as InlineNode);
-    for (let k = openerIdx + 1; k < closerIdx; k++) (runs[k] as MutableDelimiter).dead = true;
+    for (let k = openerIdx + 1; k < closerIdx; k++) (runs[k] as Delimiter).dead = true;
     if (opener.length === 0) {
       nodes.splice(nodes.indexOf(opener.node), 1);
       opener.dead = true;
@@ -870,8 +882,8 @@ export function processEmphasis(
 function stripTrailingSpacesTabs(line: string): string {
   let end = line.length;
   while (end > 0) {
-    const ch = line[end - 1] as string;
-    if (ch !== " " && ch !== "\t") break;
+    const code = line.charCodeAt(end - 1);
+    if (code !== 32 && code !== 9) break;
     end--;
   }
   return line.slice(0, end);
@@ -886,10 +898,23 @@ function stripTrailingSpacesTabs(line: string): string {
  * @returns Parsed nodes plus labels looked up but undefined.
  */
 export function parseInlineLines(lines: string[], options: InlineOptions): InlineResult {
-  const kept = lines.map((line, at) =>
-    !options.hardBreaks || at === lines.length - 1 ? stripTrailingSpacesTabs(line) : line,
-  );
-  return new InlineParser(kept.join("\n"), options).parse();
+  const len = lines.length;
+  if (len === 0) return { nodes: [], unresolved: EMPTY_UNRESOLVED };
+  if (len === 1) {
+    const source = stripTrailingSpacesTabs(lines[0] as string);
+    if (source === "") return { nodes: [], unresolved: EMPTY_UNRESOLVED };
+    if (nextInlineSpecial(source, 0, options.gfm) === source.length) {
+      return { nodes: [{ kind: "text", text: source }], unresolved: EMPTY_UNRESOLVED };
+    }
+    return new InlineParser(source, options).parse();
+  }
+  let source = "";
+  for (let at = 0; at < len; at++) {
+    if (at > 0) source += "\n";
+    const line = lines[at] as string;
+    source += !options.hardBreaks || at === len - 1 ? stripTrailingSpacesTabs(line) : line;
+  }
+  return new InlineParser(source, options).parse();
 }
 
 

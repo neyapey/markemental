@@ -2,25 +2,6 @@ import { NAMED_ENTITIES } from "./entities";
 import { UNICODE_PUNCT_RANGES, UNICODE_SPACE_SEPARATORS } from "./unicode-tables";
 
 /**
- * Read the code point starting at `index`, combining surrogate pairs.
- *
- * @param text - Text to read from.
- * @param index - UTF-16 offset of the character.
- * @returns The code point and the offset just past it. A lone surrogate
- * reads as its own unit value.
- */
-export function readCodePoint(text: string, index: number): { cp: number; next: number } {
-  const first = text.charCodeAt(index);
-  if (first >= 0xd800 && first <= 0xdbff && index + 1 < text.length) {
-    const second = text.charCodeAt(index + 1);
-    if (second >= 0xdc00 && second <= 0xdfff) {
-      return { cp: (first - 0xd800) * 0x400 + (second - 0xdc00) + 0x10000, next: index + 2 };
-    }
-  }
-  return { cp: first, next: index + 1 };
-}
-
-/**
  * Read the code point ending at `index`, combining surrogate pairs.
  *
  * @param text - Text to read from.
@@ -103,9 +84,20 @@ export function isAsciiAlnumCp(cp: number): boolean {
  * @returns True for whitespace characters.
  */
 export function isUnicodeWhitespaceCp(cp: number): boolean {
-  return (
-    cp === 0x09 || cp === 0x0a || cp === 0x0c || cp === 0x0d || UNICODE_SPACE_SEPARATORS.includes(cp)
-  );
+  if (cp <= 0x20) {
+    return cp === 0x20 || cp === 0x09 || cp === 0x0a || cp === 0x0c || cp === 0x0d;
+  }
+  if (cp < 0x80) return false;
+  let lo = 0;
+  let hi = UNICODE_SPACE_SEPARATORS.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    const value = UNICODE_SPACE_SEPARATORS[mid] as number;
+    if (cp < value) hi = mid;
+    else if (cp > value) lo = mid + 1;
+    else return true;
+  }
+  return false;
 }
 
 /**
@@ -193,22 +185,32 @@ export function matchEntity(text: string, amp: number): EntityMatch | null {
   return { text: replacement, end: end + 1 };
 }
 
-const URL_SAFE_PUNCT = "!$&'()*+,-./:;=?@_~#$%";
+const URL_SAFE_TABLE = new Uint8Array(128);
+for (const ch of "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!$&'()*+,-./:;=?@_~#$%") {
+  URL_SAFE_TABLE[ch.charCodeAt(0)] = 1;
+}
 const HEX_DIGITS = "0123456789ABCDEF";
 
+function pushPercentEncoded(out: string[], byte: number): void {
+  out.push("%", HEX_DIGITS[(byte >> 4) & 0xf] as string, HEX_DIGITS[byte & 0xf] as string);
+}
+
 function appendPercentEncoded(out: string[], cp: number): void {
-  let bytes: number[];
-  if (cp < 0x80) bytes = [cp];
-  else if (cp < 0x800) bytes = [0xc0 | (cp >> 6), 0x80 | (cp & 0x3f)];
-  else if (cp < 0x10000) bytes = [0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f)];
-  else
-    bytes = [
-      0xf0 | (cp >> 18),
-      0x80 | ((cp >> 12) & 0x3f),
-      0x80 | ((cp >> 6) & 0x3f),
-      0x80 | (cp & 0x3f),
-    ];
-  for (const byte of bytes) out.push("%", HEX_DIGITS[(byte >> 4) & 0xf] as string, HEX_DIGITS[byte & 0xf] as string);
+  if (cp < 0x80) {
+    pushPercentEncoded(out, cp);
+  } else if (cp < 0x800) {
+    pushPercentEncoded(out, 0xc0 | (cp >> 6));
+    pushPercentEncoded(out, 0x80 | (cp & 0x3f));
+  } else if (cp < 0x10000) {
+    pushPercentEncoded(out, 0xe0 | (cp >> 12));
+    pushPercentEncoded(out, 0x80 | ((cp >> 6) & 0x3f));
+    pushPercentEncoded(out, 0x80 | (cp & 0x3f));
+  } else {
+    pushPercentEncoded(out, 0xf0 | (cp >> 18));
+    pushPercentEncoded(out, 0x80 | ((cp >> 12) & 0x3f));
+    pushPercentEncoded(out, 0x80 | ((cp >> 6) & 0x3f));
+    pushPercentEncoded(out, 0x80 | (cp & 0x3f));
+  }
 }
 
 /**
@@ -253,13 +255,8 @@ export function cleanUrl(url: string): string {
   let out: string[] | null = null;
   for (let i = 0; i < url.length; i++) {
     const unit = url.charCodeAt(i);
-    const asciiSafe =
-      (unit >= 0x30 && unit <= 0x39) ||
-      (unit >= 0x41 && unit <= 0x5a) ||
-      (unit >= 0x61 && unit <= 0x7a) ||
-      URL_SAFE_PUNCT.includes(url[i] as string);
-    if (asciiSafe && unit < 0x80) {
-      out?.push(url[i] as string);
+    if (unit < 0x80 && URL_SAFE_TABLE[unit] === 1) {
+      if (out !== null) out.push(url[i] as string);
       continue;
     }
     out ??= [url.slice(0, i)];
@@ -333,34 +330,52 @@ const FOLD_EXCEPTIONS: Record<string, string> = {
  * @returns The normalized form used as the reference key.
  */
 export function normalizeLabel(label: string): string {
-  let folded = "";
-  for (const ch of label) folded += FOLD_EXCEPTIONS[ch] ?? ch;
-  folded = folded.toLowerCase();
+  let ascii = true;
+  for (let i = 0; i < label.length; i++) {
+    if (label.charCodeAt(i) >= 0x80) {
+      ascii = false;
+      break;
+    }
+  }
+  let folded: string;
+  if (ascii) {
+    folded = label.toLowerCase();
+  } else {
+    let expanded = "";
+    for (const ch of label) expanded += FOLD_EXCEPTIONS[ch] ?? ch;
+    folded = expanded.toLowerCase();
+  }
+  const len = folded.length;
   let start = 0;
-  let end = folded.length;
-  while (start < end) {
+  while (start < len) {
     const cp = folded.charCodeAt(start);
     if (cp !== 0x20 && cp !== 0x09 && cp !== 0x0a && cp !== 0x0d) break;
     start++;
   }
+  let end = len;
   while (end > start) {
     const cp = folded.charCodeAt(end - 1);
     if (cp !== 0x20 && cp !== 0x09 && cp !== 0x0a && cp !== 0x0d) break;
     end--;
   }
+  if (start === end) return "";
   let out = "";
-  let inGap = false;
+  let runStart = start;
   for (let i = start; i < end; i++) {
     const cp = folded.charCodeAt(i);
     if (cp === 0x20 || cp === 0x09 || cp === 0x0a || cp === 0x0d) {
-      if (!inGap) {
-        out += " ";
-        inGap = true;
+      if (runStart < i) out += folded.slice(runStart, i);
+      out += " ";
+      i++;
+      while (i < end) {
+        const next = folded.charCodeAt(i);
+        if (next !== 0x20 && next !== 0x09 && next !== 0x0a && next !== 0x0d) break;
+        i++;
       }
-    } else {
-      out += folded[i];
-      inGap = false;
+      runStart = i;
+      i--;
     }
   }
+  if (runStart < end) out += folded.slice(runStart, end);
   return out;
 }
