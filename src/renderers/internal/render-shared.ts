@@ -83,17 +83,25 @@ export function emitInlineNodes(target: HTMLTarget, parentId: NodeId, nodes: Inl
       case "del": {
         flushText();
         const tag = node.kind === "em" ? "em" : node.kind === "strong" ? "strong" : "del";
-        emitInlineNodes(target, target.appendEmpty(parentId, tag), node.children);
+        const only = node.children.length === 1 ? (node.children[0] as InlineNode) : undefined;
+        if (only !== undefined && only.kind === "text") {
+          target.append(parentId, tag, only.text);
+        } else {
+          emitInlineNodes(target, target.appendEmpty(parentId, tag), node.children);
+        }
         break;
       }
       case "link": {
         flushText();
-        const anchor = target.appendEmpty(
-          parentId,
-          "a",
-          node.title === null ? { href: node.dest } : { href: node.dest, title: node.title },
-        );
-        emitInlineNodes(target, anchor, node.children);
+        const attrs: Record<string, string> =
+          node.title === null ? { href: node.dest } : { href: node.dest, title: node.title };
+        const only = node.children.length === 1 ? (node.children[0] as InlineNode) : undefined;
+        if (only !== undefined && only.kind === "text") {
+          target.append(parentId, "a", only.text, attrs);
+        } else {
+          const anchor = target.appendEmpty(parentId, "a", attrs);
+          emitInlineNodes(target, anchor, node.children);
+        }
         break;
       }
       case "image":
@@ -194,7 +202,7 @@ export class FragmentApplier {
         const id = this.#target.appendEmpty(
           parent,
           fragment.ordered ? "ol" : "ul",
-          fragment.ordered && fragment.start !== 1 ? { start: String(fragment.start) } : {},
+          fragment.ordered && fragment.start !== 1 ? { start: String(fragment.start) } : undefined,
         );
         this.#stack.push({ kind: "list", id, loose: false, items: [] });
         break;
@@ -293,19 +301,29 @@ export class FragmentApplier {
         pre,
         "code",
         text === "" ? "" : `${text}\n`,
-        language === undefined ? {} : { class: `language-${language}` },
+        language === undefined ? undefined : { class: `language-${language}` },
       );
       return;
     }
     const heading = block.kind === "heading";
-    const id = bare
-      ? parent as NodeId
-      : this.#target.appendEmpty(parent, heading ? `h${block.level ?? 1}` : "p");
+    const tag = heading ? `h${block.level ?? 1}` : "p";
     const parsed = parseInlineLines(block.lines, {
       gfm: this.#gfm,
       hardBreaks: !heading,
       resolveRef: this.#resolveRef,
     });
+    const only = parsed.nodes.length === 1 ? parsed.nodes[0] : undefined;
+    if (
+      parsed.unresolved.length === 0 &&
+      only !== undefined &&
+      only.kind === "text" &&
+      only.text !== ""
+    ) {
+      if (bare) this.#target.appendText(parent as NodeId, only.text);
+      else this.#target.append(parent, tag, only.text);
+      return;
+    }
+    const id = bare ? (parent as NodeId) : this.#target.appendEmpty(parent, tag);
     emitInlineNodes(this.#target, id, parsed.nodes);
     if (parsed.unresolved.length === 0) return;
     if (bare) {
@@ -319,7 +337,7 @@ export class FragmentApplier {
     }
     this.#retainedBlocks.push({
       id,
-      tag: heading ? `h${block.level ?? 1}` : "p",
+      tag,
       lines: block.lines,
       heading,
       unresolved: new Set(parsed.unresolved),
@@ -434,7 +452,7 @@ export class FragmentApplier {
     const headRow = this.#target.appendEmpty(head, "tr");
     for (let col = 0; col < header.length; col++) {
       const align = aligns[col] ?? null;
-      const cell = this.#target.appendEmpty(headRow, "th", align === null ? {} : { align });
+      const cell = this.#target.appendEmpty(headRow, "th", align === null ? undefined : { align });
       this.#fillCell(cell, "th", header[col] ?? "");
     }
     const body = this.#target.appendEmpty(table, "tbody");
@@ -448,7 +466,7 @@ export class FragmentApplier {
     const row = this.#target.appendEmpty(table.body, "tr");
     for (let col = 0; col < table.width; col++) {
       const align = table.aligns[col] ?? null;
-      const cell = this.#target.appendEmpty(row, "td", align === null ? {} : { align });
+      const cell = this.#target.appendEmpty(row, "td", align === null ? undefined : { align });
       this.#fillCell(cell, "td", cells[col] ?? "");
     }
     for (let col = table.width; col < cells.length; col++) {
