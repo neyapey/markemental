@@ -26,7 +26,7 @@ interface TargetEntry {
   node: DOMNodeLike;
   /** Parent id, or `null` for the container. Every node is attached. */
   parent: NodeId | null;
-  children?: Set<NodeId>;
+  children?: NodeId[];
 }
 
 /**
@@ -42,7 +42,7 @@ interface TargetEntry {
 export class DOMTarget implements HTMLTarget {
   #container: DOMNodeLike;
   #doc: DOMDocumentLike;
-  #entries = new Map<NodeId, TargetEntry>();
+  #entries: Array<TargetEntry | undefined> = [];
   #nextId = 0;
 
   /**
@@ -224,34 +224,39 @@ export class DOMTarget implements HTMLTarget {
   }
 
   #must(id: NodeId): TargetEntry {
-    const entry = this.#entries.get(id);
+    const entry = this.#entries[id];
     if (entry === undefined) throw new UnknownNodeError(id);
     return entry;
   }
 
   #store(node: DOMNodeLike, parent: NodeId | null): NodeId {
-    this.#nextId += 1;
-    const id = `n${this.#nextId}`;
-    this.#entries.set(id, { node, parent });
+    const id = ++this.#nextId;
+    this.#entries[id] = { node, parent };
     if (parent !== null) {
-      const parentEntry = this.#entries.get(parent);
+      const parentEntry = this.#entries[parent];
       if (parentEntry !== undefined) {
-        if (parentEntry.children === undefined) parentEntry.children = new Set();
-        parentEntry.children.add(id);
+        if (parentEntry.children === undefined) parentEntry.children = [];
+        parentEntry.children.push(id);
       }
     }
     return id;
   }
 
   #retire(id: NodeId): void {
-    const entry = this.#entries.get(id);
+    const entry = this.#entries[id];
     if (entry === undefined) return;
-    if (entry.children !== undefined) {
-      for (const child of entry.children) this.#retire(child);
+    const children = entry.children;
+    entry.children = undefined;
+    if (children !== undefined) {
+      for (const child of children) this.#retire(child);
     }
     if (entry.parent !== null) {
-      this.#entries.get(entry.parent)?.children?.delete(id);
+      const siblings = this.#entries[entry.parent]?.children;
+      if (siblings !== undefined) {
+        const at = siblings.indexOf(id);
+        if (at !== -1) siblings.splice(at, 1);
+      }
     }
-    this.#entries.delete(id);
+    this.#entries[id] = undefined;
   }
 }

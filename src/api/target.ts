@@ -1,13 +1,14 @@
 /**
- * Opaque handle for a node held by a target.
+ * Opaque numeric handle for a node held by a target.
  *
  * @remarks
- * Minted by creation calls; never construct one by hand. Consult the
- * full documentation for more details.
+ * Minted by creation calls; never construct one by hand. Built-in targets
+ * mint sequential positive integers. Consult the full documentation for
+ * more details.
  *
  * @public
  */
-export type NodeId = string;
+export type NodeId = number;
 
 /**
  * A target call referenced an id the target never minted or already
@@ -17,12 +18,12 @@ export type NodeId = string;
  */
 export class UnknownNodeError extends Error {
   /** The unknown id. */
-  readonly nodeId: string;
+  readonly nodeId: NodeId;
 
   /**
    * @param nodeId - The unknown id.
    */
-  constructor(nodeId: string) {
+  constructor(nodeId: NodeId) {
     super(`Unknown node id: ${nodeId}`);
     this.name = "UnknownNodeError";
     this.nodeId = nodeId;

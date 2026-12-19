@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING:** `NodeId` is now a numeric target id (`number`) instead of a string; `UnknownNodeError.nodeId` is numeric as well, and custom targets must mint numeric ids. Built-in DOM targets mint sequential numbers and use dense arrays internally.
 - **BREAKING:** soft breaks now render as newlines instead of spaces.
 - **BREAKING:** lists now span blank lines as one loose list instead of splitting into separate lists.
 - **BREAKING:** finished blocks (headings, rules, closed fences) now render as they arrive instead of waiting for the next block; only blocks that can still grow hold back.

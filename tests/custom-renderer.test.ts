@@ -78,7 +78,7 @@ class CollectingTarget implements HTMLTarget {
 
   #mint(): NodeId {
     this.#next += 1;
-    return `test-${this.#next}`;
+    return this.#next;
   }
 
   #must(id: NodeId): CollectedNode {

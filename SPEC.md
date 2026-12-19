@@ -136,8 +136,9 @@ REQUIRE a non-null parent; a `null` parent throws a native
 - Ids are minted by creation calls only (`append`-family,
   `appendText`); `remove`, `batch`, and `flush` mint none, and
   each replace call mints exactly one.
-- Ids MUST be unique strings within one target instance.
+- Ids MUST be unique numbers within one target instance.
   Cross-target uniqueness is NOT required.
+- Built-in targets mint sequential positive integers.
 - Removing or replacing a node retires its id and the ids of
   its subtree. Any later use of a retired id — as a parent, a
   replacement target, or a removal target — throws
@@ -707,8 +708,8 @@ types.
   output — following the `getRuntime` order. Where no
   builtin exists, a single implementation stands, and a
   builtin with different semantics (for example
-  `crypto.randomUUID` where sequential ids are
-  required) MUST NOT be substituted.
+  `crypto.randomUUID` where sequential numeric ids
+  are required) MUST NOT be substituted.
 
 ## 10. Error catalog
 

@@ -193,24 +193,25 @@ describe("DOMTarget nodes", () => {
     const { node } = container();
     const target = createDOMTarget({ document, container: node });
     target.appendEmpty(null, "p");
-    expect(() => target.append("nope", "p", "x")).toThrow("Unknown node id");
-    expect(() => target.appendEmpty("nope", "p")).toThrow("Unknown node id");
-    expect(() => target.appendText("nope", "x")).toThrow("Unknown node id");
-    expect(() => target.prepend("nope", "img", "")).toThrow("Unknown node id");
-    expect(() => target.prependEmpty("nope", "img")).toThrow("Unknown node id");
-    expect(() => target.replace("nope", "h1", "x")).toThrow("Unknown node id");
-    expect(() => target.replaceWithEmpty("nope", "h1")).toThrow("Unknown node id");
-    expect(() => target.remove("nope")).toThrow("Unknown node id");
+    const unknown = 999_999;
+    expect(() => target.append(unknown, "p", "x")).toThrow("Unknown node id");
+    expect(() => target.appendEmpty(unknown, "p")).toThrow("Unknown node id");
+    expect(() => target.appendText(unknown, "x")).toThrow("Unknown node id");
+    expect(() => target.prepend(unknown, "img", "")).toThrow("Unknown node id");
+    expect(() => target.prependEmpty(unknown, "img")).toThrow("Unknown node id");
+    expect(() => target.replace(unknown, "h1", "x")).toThrow("Unknown node id");
+    expect(() => target.replaceWithEmpty(unknown, "h1")).toThrow("Unknown node id");
+    expect(() => target.remove(unknown)).toThrow("Unknown node id");
     await target.flush();
   });
 
-  it("issues unique string ids", async () => {
+  it("issues unique numeric ids", async () => {
     const { document, container } = makeTestDocument();
     const { node } = container();
     const target = createDOMTarget({ document, container: node });
     const first = target.appendEmpty(null, "p");
     const ids = [first, target.append(null, "p", "x"), target.appendText(first, "x")];
-    expect(ids.every((id) => typeof id === "string")).toBe(true);
+    expect(ids.every((id) => typeof id === "number")).toBe(true);
     expect(new Set(ids).size).toBe(ids.length);
     await target.flush();
   });
@@ -221,8 +222,8 @@ describe("DOMTarget nodes", () => {
     const target = createDOMTarget({ document, container: node });
     const id = target.batch(() => target.append(null, "p", "a"));
     const nested = target.batch(() => target.batch(() => target.append(null, "p", "b")));
-    expect(typeof id).toBe("string");
-    expect(typeof nested).toBe("string");
+    expect(typeof id).toBe("number");
+    expect(typeof nested).toBe("number");
     expect(() =>
       target.batch(() => {
         throw new Error("boom");
@@ -341,11 +342,12 @@ describe("animated DOMTarget", () => {
     const { node } = container();
     const { raf, runFrames } = makeTestRaf();
     const target = createDOMTarget({ document, container: node, raf });
-    expect(() => target.append("nope", "p", "x")).toThrow("Unknown node id");
-    expect(() => target.remove("nope")).toThrow("Unknown node id");
-    expect(() => target.appendText("nope", "x")).toThrow("Unknown node id");
-    expect(() => target.prependEmpty("nope", "img")).toThrow("Unknown node id");
-    expect(() => target.replaceWithEmpty("nope", "h1")).toThrow("Unknown node id");
+    const unknown = 999_999;
+    expect(() => target.append(unknown, "p", "x")).toThrow("Unknown node id");
+    expect(() => target.remove(unknown)).toThrow("Unknown node id");
+    expect(() => target.appendText(unknown, "x")).toThrow("Unknown node id");
+    expect(() => target.prependEmpty(unknown, "img")).toThrow("Unknown node id");
+    expect(() => target.replaceWithEmpty(unknown, "h1")).toThrow("Unknown node id");
     runFrames();
     await target.flush();
   });
@@ -433,18 +435,19 @@ describe("target errors", () => {
     target: HTMLTarget,
     settle: () => Promise<void>,
   ): Promise<void> {
-    const unknown = catchSync(() => target.remove("nope"));
+    const unknownId = 999_999;
+    const unknown = catchSync(() => target.remove(unknownId));
     expect(unknown).toBeInstanceOf(UnknownNodeError);
-    expect((unknown as UnknownNodeError).nodeId).toBe("nope");
+    expect((unknown as UnknownNodeError).nodeId).toBe(unknownId);
 
     for (const call of [
-      () => target.append("nope", "p", "x"),
-      () => target.appendEmpty("nope", "p"),
-      () => target.appendText("nope", "x"),
-      () => target.prepend("nope", "img", ""),
-      () => target.prependEmpty("nope", "img"),
-      () => target.replace("nope", "h1", "x"),
-      () => target.replaceWithEmpty("nope", "h1"),
+      () => target.append(unknownId, "p", "x"),
+      () => target.appendEmpty(unknownId, "p"),
+      () => target.appendText(unknownId, "x"),
+      () => target.prepend(unknownId, "img", ""),
+      () => target.prependEmpty(unknownId, "img"),
+      () => target.replace(unknownId, "h1", "x"),
+      () => target.replaceWithEmpty(unknownId, "h1"),
     ]) {
       expect(catchSync(call)).toBeInstanceOf(UnknownNodeError);
     }

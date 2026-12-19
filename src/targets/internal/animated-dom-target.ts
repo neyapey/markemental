@@ -12,7 +12,7 @@ function snapshotAttrs(attrs: Record<string, string>): Record<string, string> {
 interface GraphEntry {
   /** Parent id, or `null` for the container. Every node is attached. */
   parent: NodeId | null;
-  children?: Set<NodeId>;
+  children?: NodeId[];
 }
 
 /**
@@ -30,8 +30,8 @@ export class AnimatedDOMTarget implements HTMLTarget {
   #doc: DOMDocumentLike;
   #raf: RAF;
   #attrsOK: boolean;
-  #graph = new Map<NodeId, GraphEntry>();
-  #nodes = new Map<NodeId, DOMNodeLike>();
+  #graph: Array<GraphEntry | undefined> = [];
+  #nodes: Array<DOMNodeLike | undefined> = [];
   #nextId = 0;
   #queue: Array<() => void> = [];
   #scheduled = false;
@@ -169,8 +169,8 @@ export class AnimatedDOMTarget implements HTMLTarget {
       if (text !== "") node.appendChild(this.#doc.createTextNode(text));
       const attachTo = parent === null ? this.#container : this.#mustNode(parent);
       attachTo.replaceChild(node, this.#mustNode(oldId));
-      this.#nodes.set(id, node);
-      for (const stale of doomed) this.#nodes.delete(stale);
+      this.#nodes[id] = node;
+      for (const stale of doomed) this.#nodes[stale] = undefined;
     });
     return id;
   }
@@ -193,8 +193,8 @@ export class AnimatedDOMTarget implements HTMLTarget {
       const node = this.#makeElement(tag, snap);
       const attachTo = parent === null ? this.#container : this.#mustNode(parent);
       attachTo.replaceChild(node, this.#mustNode(oldId));
-      this.#nodes.set(id, node);
-      for (const stale of doomed) this.#nodes.delete(stale);
+      this.#nodes[id] = node;
+      for (const stale of doomed) this.#nodes[stale] = undefined;
     });
     return id;
   }
@@ -210,7 +210,7 @@ export class AnimatedDOMTarget implements HTMLTarget {
     this.#enqueue(() => {
       const attachTo = parent === null ? this.#container : this.#mustNode(parent);
       attachTo.removeChild(this.#mustNode(id));
-      for (const stale of doomed) this.#nodes.delete(stale);
+      for (const stale of doomed) this.#nodes[stale] = undefined;
     });
   }
 
@@ -271,32 +271,31 @@ export class AnimatedDOMTarget implements HTMLTarget {
   #attach(parent: NodeId | null, id: NodeId, node: DOMNodeLike): void {
     const attachTo = parent === null ? this.#container : this.#mustNode(parent);
     attachTo.appendChild(node);
-    this.#nodes.set(id, node);
+    this.#nodes[id] = node;
   }
 
   #insertFirst(parent: NodeId, id: NodeId, node: DOMNodeLike): void {
     const el = this.#mustNode(parent);
     const kids = el.childNodes;
     el.insertBefore(node, kids.length > 0 ? kids[0] : null);
-    this.#nodes.set(id, node);
+    this.#nodes[id] = node;
   }
 
   #mint(parent: NodeId | null): NodeId {
-    this.#nextId += 1;
-    const id = `n${this.#nextId}`;
-    this.#graph.set(id, { parent });
+    const id = ++this.#nextId;
+    this.#graph[id] = { parent };
     if (parent !== null) {
-      const parentEntry = this.#graph.get(parent);
+      const parentEntry = this.#graph[parent];
       if (parentEntry !== undefined) {
-        if (parentEntry.children === undefined) parentEntry.children = new Set();
-        parentEntry.children.add(id);
+        if (parentEntry.children === undefined) parentEntry.children = [];
+        parentEntry.children.push(id);
       }
     }
     return id;
   }
 
   #mustGraph(id: NodeId): GraphEntry {
-    const entry = this.#graph.get(id);
+    const entry = this.#graph[id];
     if (entry === undefined) throw new UnknownNodeError(id);
     return entry;
   }
@@ -307,25 +306,31 @@ export class AnimatedDOMTarget implements HTMLTarget {
   }
 
   #mustNode(id: NodeId): DOMNodeLike {
-    const node = this.#nodes.get(id);
+    const node = this.#nodes[id];
     if (node === undefined) throw new UnknownNodeError(id);
     return node;
   }
 
   #retireGraph(id: NodeId): NodeId[] {
-    const entry = this.#graph.get(id);
+    const entry = this.#graph[id];
     if (entry !== undefined && entry.parent !== null) {
-      this.#graph.get(entry.parent)?.children?.delete(id);
+      const siblings = this.#graph[entry.parent]?.children;
+      if (siblings !== undefined) {
+        const at = siblings.indexOf(id);
+        if (at !== -1) siblings.splice(at, 1);
+      }
     }
     const doomed: NodeId[] = [];
     const visit = (at: NodeId): void => {
-      const next = this.#graph.get(at);
+      const next = this.#graph[at];
       if (next === undefined) return;
       doomed.push(at);
-      if (next.children !== undefined) {
-        for (const child of next.children) visit(child);
+      const children = next.children;
+      next.children = undefined;
+      if (children !== undefined) {
+        for (const child of children) visit(child);
       }
-      this.#graph.delete(at);
+      this.#graph[at] = undefined;
     };
     visit(id);
     return doomed;

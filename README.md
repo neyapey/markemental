@@ -95,7 +95,7 @@ The trailing partial block is held back until more input completes it or the str
 
 ## Custom renderers and targets
 
-Renderers turn lines into output through a write-only `HTMLTarget`, using opaque node ids instead of DOM objects:
+Renderers turn lines into output through a write-only `HTMLTarget`, using opaque numeric node ids instead of DOM objects. Custom targets mint their own unique numeric ids.
 
 ```ts
 const paragraph = target.appendEmpty(null, "p");
