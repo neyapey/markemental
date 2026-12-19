@@ -1,5 +1,3 @@
-import { isDigitCp } from "./text";
-
 /**
  * Tab-aware position in a source line: a UTF-16 offset, a visual column
  * (tab stops every 4), and the virtual spaces left when a tab was only
@@ -44,14 +42,15 @@ export function measureIndent(line: string, s: ScanState): number {
   let cols = s.tabFill;
   let offset = s.tabFill > 0 ? s.offset + 1 : s.offset;
   let column = s.column + s.tabFill;
-  while (offset < line.length) {
-    const ch = line[offset] as string;
-    if (ch === " ") {
+  const len = line.length;
+  while (offset < len) {
+    const code = line.charCodeAt(offset);
+    if (code === 32) {
       cols++;
       offset++;
       column++;
-    } else if (ch === "\t") {
-      const width = 4 - (column % 4);
+    } else if (code === 9) {
+      const width = 4 - (column & 3);
       cols += width;
       offset++;
       column += width;
@@ -71,19 +70,20 @@ export function measureIndent(line: string, s: ScanState): number {
  */
 export function consumeIndent(line: string, s: ScanState, n: number): boolean {
   if (measureIndent(line, s) < n) return false;
+  const len = line.length;
   while (n > 0) {
     if (s.tabFill > 0) {
-      const take = Math.min(n, s.tabFill);
+      const take = n < s.tabFill ? n : s.tabFill;
       s.tabFill -= take;
       s.column += take;
       n -= take;
       if (s.tabFill === 0) s.offset++;
-    } else if (line[s.offset] === " ") {
+    } else if (s.offset < len && line.charCodeAt(s.offset) === 32) {
       s.offset++;
       s.column++;
       n--;
     } else {
-      const width = 4 - (s.column % 4);
+      const width = 4 - (s.column & 3);
       if (n >= width) {
         s.offset++;
         s.column += width;
@@ -107,21 +107,25 @@ export function consumeIndent(line: string, s: ScanState, n: number): boolean {
  */
 export function consumeIndentRun(line: string, s: ScanState): number {
   let cols = 0;
+  const len = line.length;
   for (;;) {
     if (s.tabFill > 0) {
       cols += s.tabFill;
       s.column += s.tabFill;
       s.tabFill = 0;
       s.offset++;
-    } else if (line[s.offset] === " ") {
-      cols++;
-      s.column++;
-      s.offset++;
-    } else if (line[s.offset] === "\t") {
-      const width = 4 - (s.column % 4);
-      cols += width;
-      s.column += width;
-      s.offset++;
+    } else if (s.offset < len) {
+      const code = line.charCodeAt(s.offset);
+      if (code === 32) {
+        cols++;
+        s.column++;
+        s.offset++;
+      } else if (code === 9) {
+        const width = 4 - (s.column & 3);
+        cols += width;
+        s.column += width;
+        s.offset++;
+      } else break;
     } else break;
   }
   return cols;
@@ -148,8 +152,8 @@ export function restText(line: string, s: ScanState): string {
  */
 export function isBlankLine(line: string): boolean {
   for (let i = 0; i < line.length; i++) {
-    const ch = line[i] as string;
-    if (ch !== " " && ch !== "\t") return false;
+    const code = line.charCodeAt(i);
+    if (code !== 32 && code !== 9) return false;
   }
   return true;
 }
@@ -163,18 +167,39 @@ export function isBlankLine(line: string): boolean {
  * @returns True when a marker was consumed.
  */
 export function consumeQuoteMarker(line: string, s: ScanState): boolean {
-  const save = cloneScan(s);
-  if (consumeIndentRun(line, s) > 3 || line[s.offset] !== ">") {
-    Object.assign(s, save);
+  const offset = s.offset;
+  const column = s.column;
+  const tabFill = s.tabFill;
+  if (consumeIndentRun(line, s) > 3 || !consumeQuoteMarkerAt(line, s)) {
+    s.offset = offset;
+    s.column = column;
+    s.tabFill = tabFill;
     return false;
   }
-  s.offset++;
-  s.column++;
-  if (line[s.offset] === " ") {
-    s.offset++;
-    s.column++;
-  } else if (line[s.offset] === "\t") {
-    consumeIndent(line, s, 1);
+  return true;
+}
+
+/**
+ * Consume a `>` marker from a scan already positioned at the first content
+ * column after leading indentation. Moves the scan to the quote content.
+ *
+ * @param line - Source line.
+ * @param probe - Scan after indentation; mutated on success.
+ * @returns True when a marker was consumed.
+ */
+export function consumeQuoteMarkerAt(line: string, probe: ScanState): boolean {
+  const len = line.length;
+  if (probe.offset >= len || line.charCodeAt(probe.offset) !== 62) return false;
+  probe.offset++;
+  probe.column++;
+  if (probe.offset < len) {
+    const next = line.charCodeAt(probe.offset);
+    if (next === 32) {
+      probe.offset++;
+      probe.column++;
+    } else if (next === 9) {
+      consumeIndent(line, probe, 1);
+    }
   }
   return true;
 }
@@ -207,51 +232,106 @@ export interface ListMarker {
  */
 export function matchListMarker(line: string, s: ScanState): ListMarker | null {
   const probe = cloneScan(s);
-  if (consumeIndentRun(line, probe) > 3) return null;
-  const markerColumn = probe.column - s.column;
-  const first = line[probe.offset] as string;
+  const indent = consumeIndentRun(line, probe);
+  if (indent > 3) return null;
+  return matchListMarkerAt(line, probe, indent);
+}
+
+/**
+ * Match a list marker from a probe already positioned after indentation.
+ *
+ * @param line - Source line.
+ * @param probe - Scan at the first content column after indentation.
+ * @param indent - Columns of indentation consumed into the probe.
+ * @returns The marker, or null for non-item lines.
+ */
+export function matchListMarkerAt(line: string, probe: ScanState, indent: number): ListMarker | null {
+  const len = line.length;
+  let offset = probe.offset;
+  let column = probe.column;
+  if (offset >= len) return null;
+  const firstCode = line.charCodeAt(offset);
   let ordered = false;
-  let kind = first;
+  let kind: string;
   let start = 0;
-  if (first === "-" || first === "+" || first === "*") {
-    probe.offset++;
-    probe.column++;
-  } else if (first !== undefined && isDigitCp(first.charCodeAt(0))) {
+  if (firstCode === 45 || firstCode === 43 || firstCode === 42) {
+    kind = line[offset] as string;
+    offset++;
+    column++;
+  } else if (firstCode >= 48 && firstCode <= 57) {
     let digits = 0;
     let value = 0;
     for (;;) {
-      const unit = line[probe.offset];
-      if (unit === undefined || !isDigitCp(unit.charCodeAt(0))) break;
+      if (offset >= len) break;
+      const code = line.charCodeAt(offset);
+      if (code < 48 || code > 57) break;
       if (digits >= 9) return null;
-      value = value * 10 + (unit.charCodeAt(0) - 0x30);
-      probe.offset++;
-      probe.column++;
+      value = value * 10 + (code - 48);
+      offset++;
+      column++;
       digits++;
     }
-    const delim = line[probe.offset] as string;
-    if (delim !== "." && delim !== ")") return null;
-    probe.offset++;
-    probe.column++;
+    if (offset >= len) return null;
+    const delim = line.charCodeAt(offset);
+    if (delim !== 46 && delim !== 41) return null;
+    kind = delim === 46 ? "." : ")";
+    offset++;
+    column++;
     ordered = true;
-    kind = delim;
     start = value;
   } else return null;
-  const width = probe.column - s.column - markerColumn;
-  const afterMarker = cloneScan(probe);
-  const spaces = consumeIndentRun(line, probe);
-  if (probe.offset >= line.length) {
-    // Empty item: content indents one past the marker whatever follows.
-    return { ordered, kind, start, contentIndent: markerColumn + width + 1, content: probe, empty: true };
+  const markerColumn = indent;
+  const width = column - probe.column;
+  const afterOffset = offset;
+  const afterColumn = column;
+  let spaces = 0;
+  while (offset < len) {
+    const code = line.charCodeAt(offset);
+    if (code === 32) {
+      spaces++;
+      offset++;
+      column++;
+    } else if (code === 9) {
+      const tabWidth = 4 - (column & 3);
+      spaces += tabWidth;
+      offset++;
+      column += tabWidth;
+    } else break;
   }
-  if (spaces === 0) return null;
-  if (spaces >= 5) {
-    consumeIndent(line, afterMarker, 1);
+  if (offset >= len) {
     return {
       ordered,
       kind,
       start,
       contentIndent: markerColumn + width + 1,
-      content: afterMarker,
+      content: { offset, column, tabFill: 0 },
+      empty: true,
+    };
+  }
+  if (spaces === 0) return null;
+  if (spaces >= 5) {
+    let contentOffset = afterOffset;
+    let contentColumn = afterColumn;
+    let contentTabFill = 0;
+    if (line.charCodeAt(contentOffset) === 32) {
+      contentOffset++;
+      contentColumn++;
+    } else {
+      const tabWidth = 4 - (contentColumn & 3);
+      if (tabWidth === 1) {
+        contentOffset++;
+        contentColumn++;
+      } else {
+        contentTabFill = tabWidth - 1;
+        contentColumn++;
+      }
+    }
+    return {
+      ordered,
+      kind,
+      start,
+      contentIndent: markerColumn + width + 1,
+      content: { offset: contentOffset, column: contentColumn, tabFill: contentTabFill },
       empty: false,
     };
   }
@@ -260,7 +340,7 @@ export function matchListMarker(line: string, s: ScanState): ListMarker | null {
     kind,
     start,
     contentIndent: markerColumn + width + spaces,
-    content: probe,
+    content: { offset, column, tabFill: 0 },
     empty: false,
   };
 }
@@ -285,25 +365,44 @@ export interface HeadingMatch {
 export function matchHeading(line: string, s: ScanState): HeadingMatch | null {
   const probe = cloneScan(s);
   if (consumeIndentRun(line, probe) > 3) return null;
+  return matchHeadingAt(line, probe.offset);
+}
+
+/**
+ * Match an ATX heading from a probe already positioned after indentation.
+ *
+ * @param line - Source line.
+ * @param offset - Offset of the first content column.
+ * @returns The heading, or null for non-heading lines.
+ */
+export function matchHeadingAt(line: string, offset: number): HeadingMatch | null {
+  const len = line.length;
   let level = 0;
-  while (line[probe.offset] === "#") {
-    probe.offset++;
-    probe.column++;
+  while (offset < len && line.charCodeAt(offset) === 35) {
+    offset++;
     level++;
   }
   if (level === 0 || level > 6) return null;
-  const after = line[probe.offset] as string;
-  if (after !== " " && after !== "\t" && probe.offset < line.length) return null;
-  let text = restText(line, probe).trim();
-  // Strip a closing hash run: trailing hashes preceded by a space, or the
-  // whole content when the heading is only hashes.
+  if (offset < len) {
+    const after = line.charCodeAt(offset);
+    if (after !== 32 && after !== 9) return null;
+  }
+  let text = line.slice(offset).trim();
   let end = text.length;
-  while (end > 0 && (text[end - 1] === " " || text[end - 1] === "\t")) end--;
+  while (end > 0) {
+    const code = text.charCodeAt(end - 1);
+    if (code !== 32 && code !== 9) break;
+    end--;
+  }
   let run = end;
-  while (run > 0 && text[run - 1] === "#") run--;
-  if (run < end && (run === 0 || text[run - 1] === " " || text[run - 1] === "\t")) {
+  while (run > 0 && text.charCodeAt(run - 1) === 35) run--;
+  if (run < end && (run === 0 || text.charCodeAt(run - 1) === 32 || text.charCodeAt(run - 1) === 9)) {
     let cut = run;
-    while (cut > 0 && (text[cut - 1] === " " || text[cut - 1] === "\t")) cut--;
+    while (cut > 0) {
+      const code = text.charCodeAt(cut - 1);
+      if (code !== 32 && code !== 9) break;
+      cut--;
+    }
     text = text.slice(0, cut);
   }
   return { level, text };
@@ -320,14 +419,27 @@ export function matchHeading(line: string, s: ScanState): HeadingMatch | null {
 export function isRuleLine(line: string, s: ScanState): boolean {
   const probe = cloneScan(s);
   if (consumeIndentRun(line, probe) > 3) return false;
-  const mark = line[probe.offset] as string;
-  if (mark !== "*" && mark !== "-" && mark !== "_") return false;
+  return isRuleLineAt(line, probe.offset);
+}
+
+/**
+ * Whether the line holds a thematic break from a probe after indentation.
+ *
+ * @param line - Source line.
+ * @param offset - Offset of the first content column.
+ * @returns True for rule lines.
+ */
+export function isRuleLineAt(line: string, offset: number): boolean {
+  const len = line.length;
+  if (offset >= len) return false;
+  const mark = line.charCodeAt(offset);
+  if (mark !== 42 && mark !== 45 && mark !== 95) return false;
   let count = 0;
-  while (probe.offset < line.length) {
-    const ch = line[probe.offset] as string;
-    if (ch === mark) count++;
-    else if (ch !== " " && ch !== "\t") return false;
-    probe.offset++;
+  while (offset < len) {
+    const code = line.charCodeAt(offset);
+    if (code === mark) count++;
+    else if (code !== 32 && code !== 9) return false;
+    offset++;
   }
   return count >= 3;
 }
@@ -343,15 +455,29 @@ export function isRuleLine(line: string, s: ScanState): boolean {
 export function matchSetextUnderline(line: string, s: ScanState): 1 | 2 | null {
   const probe = cloneScan(s);
   if (consumeIndentRun(line, probe) > 3) return null;
-  const mark = line[probe.offset] as string;
-  if (mark !== "=" && mark !== "-") return null;
-  while (line[probe.offset] === mark) probe.offset++;
-  while (probe.offset < line.length) {
-    const ch = line[probe.offset] as string;
-    if (ch !== " " && ch !== "\t") return null;
-    probe.offset++;
+  return matchSetextUnderlineAt(line, probe.offset);
+}
+
+/**
+ * Match a setext underline from a probe after indentation.
+ *
+ * @param line - Source line.
+ * @param offset - Offset of the first content column.
+ * @returns The level, or null for non-underline lines.
+ */
+export function matchSetextUnderlineAt(line: string, offset: number): 1 | 2 | null {
+  const len = line.length;
+  if (offset >= len) return null;
+  const mark = line.charCodeAt(offset);
+  if (mark !== 61 && mark !== 45) return null;
+  offset++;
+  while (offset < len && line.charCodeAt(offset) === mark) offset++;
+  while (offset < len) {
+    const code = line.charCodeAt(offset);
+    if (code !== 32 && code !== 9) return null;
+    offset++;
   }
-  return mark === "=" ? 1 : 2;
+  return mark === 61 ? 1 : 2;
 }
 
 /**
@@ -380,18 +506,31 @@ export function matchFenceOpen(line: string, s: ScanState): FenceMatch | null {
   const probe = cloneScan(s);
   const indent = consumeIndentRun(line, probe);
   if (indent > 3) return null;
-  const marker = line[probe.offset] as string;
-  if (marker !== "`" && marker !== "~") return null;
+  return matchFenceOpenAt(line, probe.offset, indent);
+}
+
+/**
+ * Match a fence opener from a probe after indentation.
+ *
+ * @param line - Source line.
+ * @param offset - Offset of the first content column.
+ * @param indent - Columns of indentation consumed into the probe.
+ * @returns The marker, or null when the line opens no fence.
+ */
+export function matchFenceOpenAt(line: string, offset: number, indent: number): FenceMatch | null {
+  const len = line.length;
+  if (offset >= len) return null;
+  const code = line.charCodeAt(offset);
+  if (code !== 96 && code !== 126) return null;
   let length = 0;
-  while (line[probe.offset] === marker) {
-    probe.offset++;
-    probe.column++;
+  while (offset < len && line.charCodeAt(offset) === code) {
+    offset++;
     length++;
   }
   if (length < 3) return null;
-  const info = restText(line, probe).trim();
-  if (marker === "`" && info.includes("`")) return null;
-  return { marker, length, indent, info };
+  const info = line.slice(offset).trim();
+  if (code === 96 && info.includes("`")) return null;
+  return { marker: code === 96 ? "`" : "~", length, indent, info };
 }
 
 /**

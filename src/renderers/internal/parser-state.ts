@@ -3,13 +3,16 @@ import {
   consumeIndent,
   consumeIndentRun,
   consumeQuoteMarker,
+  consumeQuoteMarkerAt,
   isBlankLine,
   isFenceClose,
   isRuleLine,
-  matchFenceOpen,
-  matchHeading,
+  isRuleLineAt,
+  matchFenceOpenAt,
+  matchHeadingAt,
   matchListMarker,
-  matchSetextUnderline,
+  matchListMarkerAt,
+  matchSetextUnderlineAt,
   measureIndent,
   restText,
   startScan,
@@ -252,6 +255,9 @@ export class BlockParserState {
    * @returns True when the line added visible content.
    */
   protected _contentLine(line: string): boolean {
+    if (this._frames.length === 0) {
+      return this._blockStarts(line, startScan());
+    }
     const s = startScan();
     let matched = this._matchContainers(line, s);
     if (matched === SIBLING_DONE) return true;
@@ -299,7 +305,9 @@ export class BlockParserState {
       }
       this._finalizeLeaf();
     }
-    if (isBlankLine(restText(line, s))) {
+    const probe = cloneScan(s);
+    const indent = consumeIndentRun(line, probe);
+    if (probe.offset >= line.length) {
       // A blank remainder after a fresh opener (empty item, bare quote
       // marker) opens nothing: the line itself was not blank, so no blank
       // processing applies. True blank remainders route through
@@ -307,10 +315,11 @@ export class BlockParserState {
       return false;
     }
     if (this._leaf?.kind === "def") {
-      const candidate = [...this._leaf.lines, restText(line, s)];
+      const text = restText(line, s);
+      const candidate = [...this._leaf.lines, text];
       const parsed = parseRefdef(candidate);
       if (parsed.status === "extendable") {
-        this._leaf.lines.push(restText(line, s));
+        this._leaf.lines.push(text);
         return false;
       }
       if (parsed.status === "complete" && parsed.consumed > this._leaf.lines.length) {
@@ -328,101 +337,151 @@ export class BlockParserState {
       this._leaf = { kind: "para", lines: para };
       return this._blockStarts(line, s);
     }
-    const quote = cloneScan(s);
-    if (consumeQuoteMarker(line, quote)) {
-      this._closePara();
-      this._openInItem();
-      this._frames.push({ kind: "quote" });
-      this._emit({ kind: "quoteStart" });
-      this._blockStarts(line, quote);
-      return true;
-    }
-    const heading = matchHeading(line, s);
-    if (heading !== null) {
-      this._closePara();
-      this._openInItem();
-      this._emitBlock({ kind: "heading", lines: [heading.text], level: heading.level });
-      return true;
-    }
-    const fence = matchFenceOpen(line, s);
-    if (fence !== null) {
-      this._closePara();
-      this._openInItem();
-      this._leaf = {
-        kind: "fence",
-        marker: fence.marker,
-        length: fence.length,
-        indent: fence.indent,
-        info: fence.info,
-        content: [],
-      };
-      return true;
-    }
-    const setext = matchSetextUnderline(line, s);
-    if (setext !== null && this._leaf?.kind === "para") {
-      // Converting the open paragraph reuses its block count: it stays one.
-      const lines = this._leaf.lines.map(stripTrailingSpacesTabs);
-      this._leaf = null;
-      this._emitBlock({ kind: "heading", lines, level: setext });
-      return true;
-    }
-    if (isRuleLine(line, s)) {
-      this._closePara();
-      this._openInItem();
-      this._emitBlock({ kind: "rule", lines: [] });
-      return true;
-    }
-    const marker = matchListMarker(line, s);
-    if (marker !== null && this._listInterrupts(marker)) {
-      this._closePara();
-      this._openInItem();
-      this._frames.push({
-        kind: "list",
-        ordered: marker.ordered,
-        listKind: marker.kind,
-        start: marker.start,
-        loose: false,
-      });
-      this._emit({ kind: "listStart", ordered: marker.ordered, start: marker.start });
-      this._frames.push({
-        kind: "item",
-        contentIndent: marker.contentIndent,
-        blocks: 0,
-        trailingBlank: false,
-        abandoned: false,
-      });
-      this._emit({ kind: "itemStart" });
-      this._blockStarts(line, marker.content);
-      return true;
-    }
-    if (setext !== null) {
-      this._paraText(stripLeadingSpacesTabs(restText(line, s)));
-      return true;
-    }
-    const defStart = matchRefdefStart(line, s);
-    if (defStart !== null && this._leaf?.kind !== "para") {
-      this._leaf = { kind: "def", lines: [restText(line, s)] };
-      const parsed = parseRefdef(this._leaf.lines);
-      if (parsed.status === "complete") {
-        this._storeRef(parsed);
-        this._leaf = null;
-        return false;
-      } else if (parsed.status === "invalid") {
-        this._openInItem();
-        this._leaf = { kind: "para", lines: this._leaf.lines };
-        return true;
+    const offset = probe.offset;
+    if (indent <= 3) {
+      const code = line.charCodeAt(offset);
+      if (code === 62) {
+        if (consumeQuoteMarkerAt(line, probe)) {
+          this._closePara();
+          this._openInItem();
+          this._frames.push({ kind: "quote" });
+          this._emit({ kind: "quoteStart" });
+          this._blockStarts(line, probe);
+          return true;
+        }
+      } else if (code === 35) {
+        const heading = matchHeadingAt(line, offset);
+        if (heading !== null) {
+          this._closePara();
+          this._openInItem();
+          this._emitBlock({ kind: "heading", lines: [heading.text], level: heading.level });
+          return true;
+        }
+      } else if (code === 96 || code === 126) {
+        const fence = matchFenceOpenAt(line, offset, indent);
+        if (fence !== null) {
+          this._closePara();
+          this._openInItem();
+          this._leaf = {
+            kind: "fence",
+            marker: fence.marker,
+            length: fence.length,
+            indent: fence.indent,
+            info: fence.info,
+            content: [],
+          };
+          return true;
+        }
+      } else if (code === 61 || code === 45) {
+        if (this._leaf?.kind === "para") {
+          const setext = matchSetextUnderlineAt(line, offset);
+          if (setext !== null) {
+            // Converting the open paragraph reuses its block count: it stays one.
+            const lines = this._leaf.lines.map(stripTrailingSpacesTabs);
+            this._leaf = null;
+            this._emitBlock({ kind: "heading", lines, level: setext });
+            return true;
+          }
+        }
+        if (code === 45) {
+          if (isRuleLineAt(line, offset)) {
+            this._openRule();
+            return true;
+          }
+          const marker = matchListMarkerAt(line, probe, indent);
+          if (marker !== null && this._listInterrupts(marker)) {
+            this._openList(line, marker);
+            return true;
+          }
+        }
+      } else if (code === 42 || code === 95) {
+        if (isRuleLineAt(line, offset)) {
+          this._openRule();
+          return true;
+        }
+        if (code === 42) {
+          const marker = matchListMarkerAt(line, probe, indent);
+          if (marker !== null && this._listInterrupts(marker)) {
+            this._openList(line, marker);
+            return true;
+          }
+        }
+      } else if (code === 43) {
+        const marker = matchListMarkerAt(line, probe, indent);
+        if (marker !== null && this._listInterrupts(marker)) {
+          this._openList(line, marker);
+          return true;
+        }
+      } else if (code >= 48 && code <= 57) {
+        const marker = matchListMarkerAt(line, probe, indent);
+        if (marker !== null && this._listInterrupts(marker)) {
+          this._openList(line, marker);
+          return true;
+        }
+      } else if (code === 91 && this._leaf?.kind !== "para") {
+        const defStart = matchRefdefStartAt(line, offset);
+        if (defStart !== null) {
+          this._leaf = { kind: "def", lines: [restText(line, s)] };
+          const parsed = parseRefdef(this._leaf.lines);
+          if (parsed.status === "complete") {
+            this._storeRef(parsed);
+            this._leaf = null;
+            return false;
+          } else if (parsed.status === "invalid") {
+            this._openInItem();
+            this._leaf = { kind: "para", lines: this._leaf.lines };
+            return true;
+          }
+          return false;
+        }
       }
-      return false;
     }
-    if (this._leaf?.kind !== "para" && measureIndent(line, s) >= 4) {
+    if (this._leaf?.kind !== "para" && indent >= 4) {
       this._openInItem();
       consumeIndent(line, s, 4);
       this._leaf = { kind: "code", lines: [restText(line, s)], heldLines: [] };
       return true;
     }
     if (this._tryTableStart(line, s)) return true;
-    this._paraText(stripLeadingSpacesTabs(restText(line, s)));
+    this._paraText(restText(line, probe));
     return true;
+  }
+
+  /**
+   * Open a rule block, closing an open paragraph first.
+   */
+  protected _openRule(): void {
+    this._closePara();
+    this._openInItem();
+    this._emitBlock({ kind: "rule", lines: [] });
+  }
+
+  /**
+   * Open a list and its first item, then classify the rest of the line.
+   *
+   * @param line - Source line.
+   * @param marker - The list marker that opened the item.
+   */
+  protected _openList(line: string, marker: ListMarker): void {
+    this._closePara();
+    this._openInItem();
+    this._frames.push({
+      kind: "list",
+      ordered: marker.ordered,
+      listKind: marker.kind,
+      start: marker.start,
+      loose: false,
+    });
+    this._emit({ kind: "listStart", ordered: marker.ordered, start: marker.start });
+    this._frames.push({
+      kind: "item",
+      contentIndent: marker.contentIndent,
+      blocks: 0,
+      trailingBlank: false,
+      abandoned: false,
+    });
+    this._emit({ kind: "itemStart" });
+    this._blockStarts(line, marker.content);
   }
 
   /**
@@ -649,18 +708,23 @@ function markerColumn(line: string, s: ScanState): number {
  * interrupting list item.
  */
 function lazyContinues(line: string, s: ScanState): boolean {
-  if (isBlankLine(restText(line, s))) return false;
-  if (matchFenceOpen(line, s) !== null) return false;
-  if (matchHeading(line, s) !== null) return false;
-  // A rule interrupts, but a non-rule underline (`===`, `--`) joins as
-  // plain paragraph text: setext needs matching containers to form.
-  if (isRuleLine(line, s)) return false;
-  const quote = cloneScan(s);
-  if (consumeQuoteMarker(line, quote)) return false;
-  // Unmatched containers mean the paragraph is not here: any list marker
-  // starts fresh instead of joining it. Matched paragraphs use
-  // `_listInterrupts`, which keeps the empty and non-1 guards.
-  if (matchListMarker(line, s) !== null) return false;
+  const probe = cloneScan(s);
+  const indent = consumeIndentRun(line, probe);
+  if (probe.offset >= line.length) return false;
+  if (indent > 3) return true;
+  const offset = probe.offset;
+  const code = line.charCodeAt(offset);
+  if (code === 62) return false;
+  if (code === 96 || code === 126) return matchFenceOpenAt(line, offset, indent) === null;
+  if (code === 35) return matchHeadingAt(line, offset) === null;
+  if (code === 42 || code === 45) {
+    if (isRuleLineAt(line, offset)) return false;
+    return matchListMarkerAt(line, probe, indent) === null;
+  }
+  if (code === 95) return !isRuleLineAt(line, offset);
+  if (code === 43 || (code >= 48 && code <= 57)) {
+    return matchListMarkerAt(line, probe, indent) === null;
+  }
   return true;
 }
 
@@ -713,12 +777,23 @@ export interface RefdefStart {
 export function matchRefdefStart(line: string, s: ScanState): RefdefStart | null {
   const probe = cloneScan(s);
   if (consumeIndentRun(line, probe) > 3) return null;
-  if (line[probe.offset] !== "[") return null;
-  const rest = line.slice(probe.offset);
+  return matchRefdefStartAt(line, probe.offset);
+}
+
+/**
+ * Match a reference definition start from a probe after indentation.
+ *
+ * @param line - Source line.
+ * @param offset - Offset of the first content column.
+ * @returns The label (possibly empty while open) and colon offset, or null.
+ */
+export function matchRefdefStartAt(line: string, offset: number): RefdefStart | null {
+  if (offset >= line.length || line.charCodeAt(offset) !== 91) return null;
+  const rest = line.slice(offset);
   const label = parseLinkLabel(rest, 0);
   if (label === null) return { label: "", afterColon: -1 };
   if (!validLabelContent(label.text) || rest[label.end] !== ":") return null;
-  return { label: label.text, afterColon: probe.offset + label.end + 1 };
+  return { label: label.text, afterColon: offset + label.end + 1 };
 }
 
 export interface ParsedRefdef {
