@@ -61,6 +61,14 @@ type Frame = QuoteFrame | ListFrame | ItemFrame;
  */
 const SIBLING_DONE = -1;
 
+const QUOTE_START: ParseFragment = { kind: "quoteStart" };
+const QUOTE_END: ParseFragment = { kind: "quoteEnd" };
+const ITEM_START: ParseFragment = { kind: "itemStart" };
+const ITEM_END: ParseFragment = { kind: "itemEnd" };
+const LIST_LOOSE: ParseFragment = { kind: "listLoose" };
+const LIST_END: ParseFragment = { kind: "listEnd" };
+const TABLE_END: ParseFragment = { kind: "tableEnd" };
+
 type Leaf =
   | { kind: "para"; lines: string[] }
   | { kind: "fence"; marker: string; length: number; indent: number; info: string; content: string[] }
@@ -231,7 +239,7 @@ export class BlockParserState {
       trailingBlank: false,
       abandoned: false,
     });
-    this._emit({ kind: "itemStart" });
+    this._emit(ITEM_START);
   }
 
   /**
@@ -244,7 +252,7 @@ export class BlockParserState {
     const frame = this._frames[k] as ListFrame;
     if (frame.loose) return;
     frame.loose = true;
-    this._emit({ kind: "listLoose" });
+    this._emit(LIST_LOOSE);
   }
 
   /**
@@ -345,7 +353,7 @@ export class BlockParserState {
           this._closePara();
           this._openInItem();
           this._frames.push({ kind: "quote" });
-          this._emit({ kind: "quoteStart" });
+          this._emit(QUOTE_START);
           this._blockStarts(line, probe);
           return true;
         }
@@ -480,7 +488,7 @@ export class BlockParserState {
       trailingBlank: false,
       abandoned: false,
     });
-    this._emit({ kind: "itemStart" });
+    this._emit(ITEM_START);
     this._blockStarts(line, marker.content);
   }
 
@@ -640,10 +648,10 @@ export class BlockParserState {
       const frame = this._frames.pop() as Frame;
       this._emit(
         frame.kind === "quote"
-          ? { kind: "quoteEnd" }
+          ? QUOTE_END
           : frame.kind === "list"
-            ? { kind: "listEnd" }
-            : { kind: "itemEnd" },
+            ? LIST_END
+            : ITEM_END,
       );
     }
   }
@@ -1018,7 +1026,7 @@ export class GFMState extends BlockParserState {
       return;
     }
     if (this.#tableOpen) {
-      this._emit({ kind: "tableEnd" });
+      this._emit(TABLE_END);
       this.#tableOpen = false;
     }
     if (this.#candidate !== null) {
@@ -1043,7 +1051,7 @@ export class GFMState extends BlockParserState {
       this.#candidate = null;
     }
     if (this.#tableOpen) {
-      this._emit({ kind: "tableEnd" });
+      this._emit(TABLE_END);
       this.#tableOpen = false;
     }
     super.flush();

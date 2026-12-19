@@ -5,6 +5,7 @@ import {
   decodeEscapesAndEntities,
   parseInlineLines,
   type InlineNode,
+  type InlineOptions,
   type InlineReference,
 } from "./parser/inline";
 import { parseTableAlignment, splitTableRow } from "./parser-state";
@@ -27,7 +28,7 @@ interface ItemFrame {
   list: ListFrame;
   loose: boolean;
   journal: ParseFragment[];
-  unresolved: Set<string>;
+  unresolved: Set<string> | null;
   ancestors: NodeId[];
 }
 
@@ -140,9 +141,10 @@ export function emitInlineNodes(target: HTMLTarget, parentId: NodeId, nodes: Inl
  */
 export class FragmentApplier {
   #target: HTMLTarget;
-  #gfm: boolean;
-  #resolveRef: (label: string) => InlineReference | null;
+  #inlineBreaks: InlineOptions;
+  #inlineNoBreaks: InlineOptions;
   #stack: Frame[] = [];
+  #openItems = 0;
   #journalFloor = 0;
   #retainedBlocks: RetainedBlock[] = [];
   #retainedItems: RetainedItem[] = [];
@@ -159,8 +161,8 @@ export class FragmentApplier {
     resolveRef: (label: string) => InlineReference | null,
   ) {
     this.#target = target;
-    this.#gfm = gfm;
-    this.#resolveRef = resolveRef;
+    this.#inlineBreaks = { gfm, hardBreaks: true, resolveRef };
+    this.#inlineNoBreaks = { gfm, hardBreaks: false, resolveRef };
   }
 
   /**
@@ -219,9 +221,10 @@ export class FragmentApplier {
           list,
           loose: list.loose,
           journal: [],
-          unresolved: new Set(),
+          unresolved: null,
           ancestors: this.#ancestorItems(),
         });
+        this.#openItems++;
         break;
       }
       case "refDef":
@@ -249,6 +252,7 @@ export class FragmentApplier {
   }
 
   #journalToOpen(fragment: ParseFragment): void {
+    if (this.#openItems === 0) return;
     for (let at = this.#journalFloor; at < this.#stack.length; at++) {
       const frame = this.#stack[at] as Frame;
       if (frame.kind === "item") frame.journal.push(fragment);
@@ -258,10 +262,13 @@ export class FragmentApplier {
   #applyEnd(kind: "itemEnd" | "listEnd" | "quoteEnd"): void {
     const frame = this.#stack.pop() as Frame;
     if (kind === "itemEnd") {
+      this.#openItems--;
       (frame as ItemFrame).list.items.push(frame as ItemFrame);
     } else if (kind === "listEnd") {
       for (const item of (frame as ListFrame).items) {
-        if (item.unresolved.size > 0) this.#retainedItems.push({ frame: item, discarded: false });
+        if (item.unresolved !== null && item.unresolved.size > 0) {
+          this.#retainedItems.push({ frame: item, discarded: false });
+        }
       }
     }
   }
@@ -307,11 +314,7 @@ export class FragmentApplier {
     }
     const heading = block.kind === "heading";
     const tag = heading ? `h${block.level ?? 1}` : "p";
-    const parsed = parseInlineLines(block.lines, {
-      gfm: this.#gfm,
-      hardBreaks: !heading,
-      resolveRef: this.#resolveRef,
-    });
+    const parsed = parseInlineLines(block.lines, heading ? this.#inlineNoBreaks : this.#inlineBreaks);
     const only = parsed.nodes.length === 1 ? parsed.nodes[0] : undefined;
     if (
       parsed.unresolved.length === 0 &&
@@ -330,7 +333,9 @@ export class FragmentApplier {
       for (let at = this.#journalFloor; at < this.#stack.length; at++) {
         const frame = this.#stack[at] as Frame;
         if (frame.kind === "item") {
-          for (const label of parsed.unresolved) frame.unresolved.add(label);
+          for (const label of parsed.unresolved) {
+            (frame.unresolved ??= new Set()).add(label);
+          }
         }
       }
       return;
@@ -374,7 +379,7 @@ export class FragmentApplier {
     this.#discardSubtree(item.id);
     const journal = item.journal;
     item.journal = [];
-    item.unresolved = new Set();
+    item.unresolved = null;
     item.id = this.#target.replaceWithEmpty(item.id, "li");
     const floor = this.#journalFloor;
     this.#journalFloor = this.#stack.indexOf(item);
@@ -386,14 +391,16 @@ export class FragmentApplier {
     this.#discardSubtree(item.id);
     const journal = item.journal;
     item.journal = [];
-    item.unresolved = new Set();
+    item.unresolved = null;
     item.id = this.#target.replaceWithEmpty(item.id, "li");
     this.#stack.push(item);
+    this.#openItems++;
     const floor = this.#journalFloor;
     this.#journalFloor = this.#stack.length - 1;
     for (const fragment of journal) this.apply(fragment);
     this.#journalFloor = floor;
     this.#stack.pop();
+    this.#openItems--;
   }
 
   #discardSubtree(rootId: NodeId): void {
@@ -406,8 +413,11 @@ export class FragmentApplier {
   }
 
   #resolveForwardRefs(label: string): void {
+    if (this.#retainedBlocks.length === 0 && this.#retainedItems.length === 0) return;
     const blocks = this.#retainedBlocks.filter((entry) => !entry.discarded && entry.unresolved.has(label));
-    const items = this.#retainedItems.filter((entry) => !entry.discarded && entry.frame.unresolved.has(label));
+    const items = this.#retainedItems.filter(
+      (entry) => !entry.discarded && entry.frame.unresolved !== null && entry.frame.unresolved.has(label),
+    );
     type Unit =
       | { depth: number; block: RetainedBlock; item: null }
       | { depth: number; block: null; item: RetainedItem };
@@ -420,7 +430,13 @@ export class FragmentApplier {
     units.sort((a, b) => a.depth - b.depth);
     for (const unit of units) {
       if (unit.item !== null) {
-        if (unit.item.discarded || !unit.item.frame.unresolved.has(label)) continue;
+        if (
+          unit.item.discarded ||
+          unit.item.frame.unresolved === null ||
+          !unit.item.frame.unresolved.has(label)
+        ) {
+          continue;
+        }
         this.#replayItem(unit.item.frame);
         // The replay refreshed this unit: only its descendants stay
         // discarded, so later definitions still find it.
@@ -431,17 +447,18 @@ export class FragmentApplier {
       if (block.discarded || !block.unresolved.has(label)) continue;
       this.#discardSubtree(block.id);
       block.id = this.#target.replaceWithEmpty(block.id, block.tag);
-      const parsed = parseInlineLines(block.lines, {
-        gfm: this.#gfm,
-        hardBreaks: !block.heading,
-        resolveRef: this.#resolveRef,
-      });
+      const parsed = parseInlineLines(block.lines, block.heading ? this.#inlineNoBreaks : this.#inlineBreaks);
       emitInlineNodes(this.#target, block.id, parsed.nodes);
       block.unresolved = new Set(parsed.unresolved);
       block.discarded = false;
     }
     this.#retainedBlocks = this.#retainedBlocks.filter((entry) => !entry.discarded && entry.unresolved.size > 0);
-    this.#retainedItems = this.#retainedItems.filter((entry) => !entry.discarded && entry.frame.unresolved.size > 0);
+    this.#retainedItems = this.#retainedItems.filter(
+      (entry) =>
+        !entry.discarded &&
+        entry.frame.unresolved !== null &&
+        entry.frame.unresolved.size > 0,
+    );
   }
 
   #applyTableHead(headLine: string, delimLine: string): void {
@@ -476,7 +493,7 @@ export class FragmentApplier {
   }
 
   #fillCell(id: NodeId, tag: string, text: string): void {
-    const parsed = parseInlineLines([text], { gfm: this.#gfm, hardBreaks: true, resolveRef: this.#resolveRef });
+    const parsed = parseInlineLines([text], this.#inlineBreaks);
     emitInlineNodes(this.#target, id, parsed.nodes);
     if (parsed.unresolved.length === 0) return;
     this.#retainedBlocks.push({
