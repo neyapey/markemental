@@ -1,11 +1,18 @@
 import { DOMDocumentLike, DOMNodeLike, RAF } from "../dom-shim";
 import { HTMLTarget, NodeId, UnknownNodeError, UnsupportedAttributesError } from "../../api/target";
 
+const EMPTY_ATTRS: Record<string, string> = {};
+
+function snapshotAttrs(attrs: Record<string, string>): Record<string, string> {
+  if (attrs === EMPTY_ATTRS) return EMPTY_ATTRS;
+  return Object.keys(attrs).length === 0 ? EMPTY_ATTRS : { ...attrs };
+}
+
 /** Sync id graph: validated at call time so renderer bugs throw loudly. */
 interface GraphEntry {
   /** Parent id, or `null` for the container. Every node is attached. */
   parent: NodeId | null;
-  children: Set<NodeId>;
+  children?: Set<NodeId>;
 }
 
 /**
@@ -53,11 +60,11 @@ export class AnimatedDOMTarget implements HTMLTarget {
    * @param attrs - Attributes to set.
    * @returns Id addressing the new element.
    */
-  append(parent: NodeId | null, tag: string, text: string, attrs: Record<string, string> = {}): NodeId {
+  append(parent: NodeId | null, tag: string, text: string, attrs: Record<string, string> = EMPTY_ATTRS): NodeId {
     if (parent !== null) this.#mustGraph(parent);
     this.#assertAttrs(tag, attrs);
     const id = this.#mint(parent);
-    const snap = { ...attrs };
+    const snap = snapshotAttrs(attrs);
     this.#enqueue(() => {
       const node = this.#makeElement(tag, snap);
       if (text !== "") node.appendChild(this.#doc.createTextNode(text));
@@ -74,11 +81,11 @@ export class AnimatedDOMTarget implements HTMLTarget {
    * @param attrs - Attributes to set.
    * @returns Id addressing the new element.
    */
-  appendEmpty(parent: NodeId | null, tag: string, attrs: Record<string, string> = {}): NodeId {
+  appendEmpty(parent: NodeId | null, tag: string, attrs: Record<string, string> = EMPTY_ATTRS): NodeId {
     if (parent !== null) this.#mustGraph(parent);
     this.#assertAttrs(tag, attrs);
     const id = this.#mint(parent);
-    const snap = { ...attrs };
+    const snap = snapshotAttrs(attrs);
     this.#enqueue(() => {
       this.#attach(parent, id, this.#makeElement(tag, snap));
     });
@@ -110,11 +117,11 @@ export class AnimatedDOMTarget implements HTMLTarget {
    * @param attrs - Attributes to set.
    * @returns Id addressing the new element.
    */
-  prepend(parent: NodeId, tag: string, text: string, attrs: Record<string, string> = {}): NodeId {
+  prepend(parent: NodeId, tag: string, text: string, attrs: Record<string, string> = EMPTY_ATTRS): NodeId {
     this.#mustPrependParent(parent);
     this.#assertAttrs(tag, attrs);
     const id = this.#mint(parent);
-    const snap = { ...attrs };
+    const snap = snapshotAttrs(attrs);
     this.#enqueue(() => {
       const node = this.#makeElement(tag, snap);
       if (text !== "") node.appendChild(this.#doc.createTextNode(text));
@@ -131,11 +138,11 @@ export class AnimatedDOMTarget implements HTMLTarget {
    * @param attrs - Attributes to set.
    * @returns Id addressing the new element.
    */
-  prependEmpty(parent: NodeId, tag: string, attrs: Record<string, string> = {}): NodeId {
+  prependEmpty(parent: NodeId, tag: string, attrs: Record<string, string> = EMPTY_ATTRS): NodeId {
     this.#mustPrependParent(parent);
     this.#assertAttrs(tag, attrs);
     const id = this.#mint(parent);
-    const snap = { ...attrs };
+    const snap = snapshotAttrs(attrs);
     this.#enqueue(() => {
       this.#insertFirst(parent, id, this.#makeElement(tag, snap));
     });
@@ -151,12 +158,12 @@ export class AnimatedDOMTarget implements HTMLTarget {
    * @param attrs - Attributes to set on the replacement.
    * @returns Id addressing the replacement element.
    */
-  replace(oldId: NodeId, tag: string, text: string, attrs: Record<string, string> = {}): NodeId {
+  replace(oldId: NodeId, tag: string, text: string, attrs: Record<string, string> = EMPTY_ATTRS): NodeId {
     const parent = this.#mustGraph(oldId).parent;
     this.#assertAttrs(tag, attrs);
     const id = this.#mint(parent);
     const doomed = this.#retireGraph(oldId);
-    const snap = { ...attrs };
+    const snap = snapshotAttrs(attrs);
     this.#enqueue(() => {
       const node = this.#makeElement(tag, snap);
       if (text !== "") node.appendChild(this.#doc.createTextNode(text));
@@ -176,12 +183,12 @@ export class AnimatedDOMTarget implements HTMLTarget {
    * @param attrs - Attributes to set on the replacement.
    * @returns Id addressing the replacement element.
    */
-  replaceWithEmpty(oldId: NodeId, tag: string, attrs: Record<string, string> = {}): NodeId {
+  replaceWithEmpty(oldId: NodeId, tag: string, attrs: Record<string, string> = EMPTY_ATTRS): NodeId {
     const parent = this.#mustGraph(oldId).parent;
     this.#assertAttrs(tag, attrs);
     const id = this.#mint(parent);
     const doomed = this.#retireGraph(oldId);
-    const snap = { ...attrs };
+    const snap = snapshotAttrs(attrs);
     this.#enqueue(() => {
       const node = this.#makeElement(tag, snap);
       const attachTo = parent === null ? this.#container : this.#mustNode(parent);
@@ -248,14 +255,16 @@ export class AnimatedDOMTarget implements HTMLTarget {
   }
 
   #assertAttrs(tag: string, attrs: Record<string, string>): void {
-    if (Object.keys(attrs).length > 0 && !this.#attrsOK) {
+    if (attrs !== EMPTY_ATTRS && Object.keys(attrs).length > 0 && !this.#attrsOK) {
       throw new UnsupportedAttributesError(tag, attrs);
     }
   }
 
   #makeElement(tag: string, attrs: Record<string, string>): DOMNodeLike {
     const node = this.#doc.createElement(tag);
-    for (const [name, value] of Object.entries(attrs)) node.setAttribute?.(name, value);
+    if (attrs !== EMPTY_ATTRS) {
+      for (const [name, value] of Object.entries(attrs)) node.setAttribute?.(name, value);
+    }
     return node;
   }
 
@@ -275,8 +284,14 @@ export class AnimatedDOMTarget implements HTMLTarget {
   #mint(parent: NodeId | null): NodeId {
     this.#nextId += 1;
     const id = `n${this.#nextId}`;
-    this.#graph.set(id, { parent, children: new Set() });
-    if (parent !== null) this.#graph.get(parent)?.children.add(id);
+    this.#graph.set(id, { parent });
+    if (parent !== null) {
+      const parentEntry = this.#graph.get(parent);
+      if (parentEntry !== undefined) {
+        if (parentEntry.children === undefined) parentEntry.children = new Set();
+        parentEntry.children.add(id);
+      }
+    }
     return id;
   }
 
@@ -300,14 +315,16 @@ export class AnimatedDOMTarget implements HTMLTarget {
   #retireGraph(id: NodeId): NodeId[] {
     const entry = this.#graph.get(id);
     if (entry !== undefined && entry.parent !== null) {
-      this.#graph.get(entry.parent)?.children.delete(id);
+      this.#graph.get(entry.parent)?.children?.delete(id);
     }
     const doomed: NodeId[] = [];
     const visit = (at: NodeId): void => {
       const next = this.#graph.get(at);
       if (next === undefined) return;
       doomed.push(at);
-      for (const child of [...next.children]) visit(child);
+      if (next.children !== undefined) {
+        for (const child of next.children) visit(child);
+      }
       this.#graph.delete(at);
     };
     visit(id);

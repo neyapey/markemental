@@ -1,6 +1,8 @@
 import { DOMDocumentLike, DOMNodeLike } from "../dom-shim";
 import { HTMLTarget, NodeId, UnknownNodeError, UnsupportedAttributesError } from "../../api/target";
 
+const EMPTY_ATTRS: Record<string, string> = {};
+
 /**
  * Throw when attributes were requested but the DOM cannot set them.
  *
@@ -13,6 +15,7 @@ function assertAttributesSupported(
   node: DOMNodeLike,
   attrs: Record<string, string>,
 ): void {
+  if (attrs === EMPTY_ATTRS) return;
   if (Object.keys(attrs).length > 0 && typeof node.setAttribute !== "function") {
     throw new UnsupportedAttributesError(tag, attrs);
   }
@@ -23,7 +26,7 @@ interface TargetEntry {
   node: DOMNodeLike;
   /** Parent id, or `null` for the container. Every node is attached. */
   parent: NodeId | null;
-  children: Set<NodeId>;
+  children?: Set<NodeId>;
 }
 
 /**
@@ -60,9 +63,9 @@ export class DOMTarget implements HTMLTarget {
    * @param attrs - Attributes to set.
    * @returns Id addressing the new element.
    */
-  append(parent: NodeId | null, tag: string, text: string, attrs: Record<string, string> = {}): NodeId {
+  append(parent: NodeId | null, tag: string, text: string, attrs: Record<string, string> = EMPTY_ATTRS): NodeId {
     const id = this.#appendElement(parent, tag, attrs);
-    if (text !== "") this.#appendText(id, text);
+    if (text !== "") this.#appendTwinText(id, text);
     return id;
   }
 
@@ -74,7 +77,7 @@ export class DOMTarget implements HTMLTarget {
    * @param attrs - Attributes to set.
    * @returns Id addressing the new element.
    */
-  appendEmpty(parent: NodeId | null, tag: string, attrs: Record<string, string> = {}): NodeId {
+  appendEmpty(parent: NodeId | null, tag: string, attrs: Record<string, string> = EMPTY_ATTRS): NodeId {
     return this.#appendElement(parent, tag, attrs);
   }
 
@@ -86,7 +89,6 @@ export class DOMTarget implements HTMLTarget {
    * @returns Id addressing the new text node.
    */
   appendText(parent: NodeId | null, text: string): NodeId {
-    if (parent !== null) this.#must(parent);
     return this.#appendText(parent, text);
   }
 
@@ -99,9 +101,9 @@ export class DOMTarget implements HTMLTarget {
    * @param attrs - Attributes to set.
    * @returns Id addressing the new element.
    */
-  prepend(parent: NodeId, tag: string, text: string, attrs: Record<string, string> = {}): NodeId {
+  prepend(parent: NodeId, tag: string, text: string, attrs: Record<string, string> = EMPTY_ATTRS): NodeId {
     const id = this.#prependElement(parent, tag, attrs);
-    if (text !== "") this.#appendText(id, text);
+    if (text !== "") this.#appendTwinText(id, text);
     return id;
   }
 
@@ -113,7 +115,7 @@ export class DOMTarget implements HTMLTarget {
    * @param attrs - Attributes to set.
    * @returns Id addressing the new element.
    */
-  prependEmpty(parent: NodeId, tag: string, attrs: Record<string, string> = {}): NodeId {
+  prependEmpty(parent: NodeId, tag: string, attrs: Record<string, string> = EMPTY_ATTRS): NodeId {
     return this.#prependElement(parent, tag, attrs);
   }
 
@@ -126,9 +128,9 @@ export class DOMTarget implements HTMLTarget {
    * @param attrs - Attributes to set on the replacement.
    * @returns Id addressing the replacement element.
    */
-  replace(oldId: NodeId, tag: string, text: string, attrs: Record<string, string> = {}): NodeId {
+  replace(oldId: NodeId, tag: string, text: string, attrs: Record<string, string> = EMPTY_ATTRS): NodeId {
     const id = this.#replaceWithEmpty(oldId, tag, attrs);
-    if (text !== "") this.#appendText(id, text);
+    if (text !== "") this.#appendTwinText(id, text);
     return id;
   }
 
@@ -140,7 +142,7 @@ export class DOMTarget implements HTMLTarget {
    * @param attrs - Attributes to set on the replacement.
    * @returns Id addressing the replacement element.
    */
-  replaceWithEmpty(oldId: NodeId, tag: string, attrs: Record<string, string> = {}): NodeId {
+  replaceWithEmpty(oldId: NodeId, tag: string, attrs: Record<string, string> = EMPTY_ATTRS): NodeId {
     return this.#replaceWithEmpty(oldId, tag, attrs);
   }
 
@@ -173,20 +175,26 @@ export class DOMTarget implements HTMLTarget {
   flush(): void {}
 
   #appendElement(parent: NodeId | null, tag: string, attrs: Record<string, string>): NodeId {
-    if (parent !== null) this.#must(parent);
+    const parentEntry = parent === null ? null : this.#must(parent);
     const node = this.#doc.createElement(tag);
     assertAttributesSupported(tag, node, attrs);
-    for (const [name, value] of Object.entries(attrs)) node.setAttribute?.(name, value);
-    const attachTo = parent === null ? this.#container : this.#must(parent).node;
+    if (attrs !== EMPTY_ATTRS) {
+      for (const [name, value] of Object.entries(attrs)) node.setAttribute?.(name, value);
+    }
+    const attachTo = parentEntry === null ? this.#container : parentEntry.node;
     attachTo.appendChild(node);
     return this.#store(node, parent);
   }
 
   #appendText(parent: NodeId | null, text: string): NodeId {
-    const node = this.#doc.createTextNode(text);
     const attachTo = parent === null ? this.#container : this.#must(parent).node;
+    const node = this.#doc.createTextNode(text);
     attachTo.appendChild(node);
     return this.#store(node, parent);
+  }
+
+  #appendTwinText(parentId: NodeId, text: string): void {
+    this.#must(parentId).node.appendChild(this.#doc.createTextNode(text));
   }
 
   #prependElement(parent: NodeId, tag: string, attrs: Record<string, string>): NodeId {
@@ -194,7 +202,9 @@ export class DOMTarget implements HTMLTarget {
     const entry = this.#must(parent);
     const node = this.#doc.createElement(tag);
     assertAttributesSupported(tag, node, attrs);
-    for (const [name, value] of Object.entries(attrs)) node.setAttribute?.(name, value);
+    if (attrs !== EMPTY_ATTRS) {
+      for (const [name, value] of Object.entries(attrs)) node.setAttribute?.(name, value);
+    }
     const kids = entry.node.childNodes;
     entry.node.insertBefore(node, kids.length > 0 ? kids[0] : null);
     return this.#store(node, parent);
@@ -204,7 +214,9 @@ export class DOMTarget implements HTMLTarget {
     const old = this.#must(oldId);
     const node = this.#doc.createElement(tag);
     assertAttributesSupported(tag, node, attrs);
-    for (const [name, value] of Object.entries(attrs)) node.setAttribute?.(name, value);
+    if (attrs !== EMPTY_ATTRS) {
+      for (const [name, value] of Object.entries(attrs)) node.setAttribute?.(name, value);
+    }
     const attachTo = old.parent === null ? this.#container : this.#must(old.parent).node;
     attachTo.replaceChild(node, old.node);
     this.#retire(oldId);
@@ -220,17 +232,25 @@ export class DOMTarget implements HTMLTarget {
   #store(node: DOMNodeLike, parent: NodeId | null): NodeId {
     this.#nextId += 1;
     const id = `n${this.#nextId}`;
-    this.#entries.set(id, { node, parent, children: new Set() });
-    if (parent !== null) this.#entries.get(parent)?.children.add(id);
+    this.#entries.set(id, { node, parent });
+    if (parent !== null) {
+      const parentEntry = this.#entries.get(parent);
+      if (parentEntry !== undefined) {
+        if (parentEntry.children === undefined) parentEntry.children = new Set();
+        parentEntry.children.add(id);
+      }
+    }
     return id;
   }
 
   #retire(id: NodeId): void {
     const entry = this.#entries.get(id);
     if (entry === undefined) return;
-    for (const child of [...entry.children]) this.#retire(child);
+    if (entry.children !== undefined) {
+      for (const child of entry.children) this.#retire(child);
+    }
     if (entry.parent !== null) {
-      this.#entries.get(entry.parent)?.children.delete(id);
+      this.#entries.get(entry.parent)?.children?.delete(id);
     }
     this.#entries.delete(id);
   }
