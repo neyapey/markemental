@@ -134,8 +134,8 @@ Raw HTML is escaped rather than passed through. Links allow only `http:`, `https
 - [x] Github repo and npm package
 - [x] project architecture
 - [x] MVP
-- [ ] (in progress) Full CommonMark implementation
-- [ ] Full GFM implementation
+- [x] Full CommonMark implementation
+- [ ] (in progress) Full GFM implementation
 - [ ] Integrated sanitizer
 - [ ] Server-side rendering support
 - [ ] Client side rendering support

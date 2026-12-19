@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-20
+
 ### Added
 
 - Full CommonMark block and inline coverage in the CommonMark renderer: setext headings, reference links and images, fenced code with info strings, indented code, lazy quote continuation, multi-block list items with tight and loose rendering, emphasis with flanking rules, multi-line code spans, autolinks, entities, and hard and soft breaks. Raw HTML is escaped rather than passed through.
@@ -26,3 +28,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.6.0] - 2026-12-12
 
 Baseline: this changelog starts at the current version. Earlier changes are not reconstructed here; see the git history.
+
+[Unreleased]: https://github.com/neyapey/markemental/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/neyapey/markemental/compare/v0.6.0...v0.7.0
