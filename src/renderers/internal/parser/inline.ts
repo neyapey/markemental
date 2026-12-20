@@ -70,6 +70,8 @@ export interface InlineResult {
   nodes: InlineNode[];
   /** Normalized labels without a definition so far. */
   unresolved: string[];
+  /** Plain source text when the lines contain no inline syntax. */
+  plain?: string;
 }
 
 interface Bracket {
@@ -91,28 +93,18 @@ interface Delimiter {
 }
 
 const EMPTY_UNRESOLVED: string[] = [];
+const EMPTY_NODES: InlineNode[] = [];
+
+const SPECIAL_CM_RE = /[\\`*_\[\]<&\n!]/;
+const SPECIAL_GFM_RE = /[\\`*_\[\]<&\n!~]/;
+const SPECIAL_CM_GLOBAL_RE = new RegExp(SPECIAL_CM_RE.source, "g");
+const SPECIAL_GFM_GLOBAL_RE = new RegExp(SPECIAL_GFM_RE.source, "g");
 
 function nextInlineSpecial(src: string, from: number, gfm: boolean): number {
-  const len = src.length;
-  for (let i = from; i < len; i++) {
-    const code = src.charCodeAt(i);
-    if (
-      code === 92 ||
-      code === 96 ||
-      code === 42 ||
-      code === 95 ||
-      code === 91 ||
-      code === 93 ||
-      code === 60 ||
-      code === 38 ||
-      code === 10 ||
-      code === 33 ||
-      (code === 126 && gfm)
-    ) {
-      return i;
-    }
-  }
-  return len;
+  const re = gfm ? SPECIAL_GFM_GLOBAL_RE : SPECIAL_CM_GLOBAL_RE;
+  re.lastIndex = from;
+  const match = re.exec(src);
+  return match === null ? src.length : match.index;
 }
 
 interface InlineTail {
@@ -275,28 +267,29 @@ class InlineParser {
   }
 
   #codeSpan(i: number): number {
+    const src = this.#src;
+    const len = src.length;
     let run = 0;
-    while (this.#src[i + run] === "`") run++;
+    while (i + run < len && src.charCodeAt(i + run) === 96) run++;
     let j = i + run;
     let found = -1;
-    while (j < this.#src.length) {
-      if (this.#src[j] === "`") {
-        let closer = 0;
-        while (this.#src[j + closer] === "`") closer++;
-        if (closer === run) {
-          found = j;
-          break;
-        }
-        j += closer;
-      } else {
-        j++;
+    while (j < len) {
+      const next = src.indexOf("`", j);
+      if (next === -1) break;
+      let closer = 0;
+      while (next + closer < len && src.charCodeAt(next + closer) === 96) closer++;
+      if (closer === run) {
+        found = next;
+        break;
       }
+      j = next + closer;
     }
     if (found === -1) {
-      this.#pushText(this.#src.slice(i, i + run));
+      this.#pushText(src.slice(i, i + run));
       return i + run;
     }
-    let content = this.#src.slice(i + run, found).split("\n").join(" ");
+    let content = src.slice(i + run, found);
+    if (content.includes("\n")) content = content.split("\n").join(" ");
     if (
       content.length >= 2 &&
       content.startsWith(" ") &&
@@ -577,19 +570,19 @@ export function scanPointyDest(src: string, i: number): { raw: string; end: numb
 export function scanBareDest(src: string, i: number): { raw: string; end: number } | null {
   let j = i;
   let depth = 0;
-  while (j < src.length) {
-    const ch = src[j] as string;
+  const len = src.length;
+  while (j < len) {
     const cp = src.charCodeAt(j);
-    if (ch === "\\" && j + 1 < src.length && isAsciiPunctCp(src.charCodeAt(j + 1))) {
+    if (cp === 92 && j + 1 < len && isAsciiPunctCp(src.charCodeAt(j + 1))) {
       j += 2;
       continue;
     }
-    if (ch === "(") {
+    if (cp === 40) {
       depth++;
       j++;
       continue;
     }
-    if (ch === ")") {
+    if (cp === 41) {
       if (depth === 0) break;
       depth--;
       j++;
@@ -906,12 +899,13 @@ function stripTrailingSpacesTabs(line: string): string {
  */
 export function parseInlineLines(lines: string[], options: InlineOptions): InlineResult {
   const len = lines.length;
-  if (len === 0) return { nodes: [], unresolved: EMPTY_UNRESOLVED };
+  if (len === 0) return { nodes: EMPTY_NODES, unresolved: EMPTY_UNRESOLVED };
+  const special = options.gfm ? SPECIAL_GFM_RE : SPECIAL_CM_RE;
   if (len === 1) {
     const source = stripTrailingSpacesTabs(lines[0] as string);
-    if (source === "") return { nodes: [], unresolved: EMPTY_UNRESOLVED };
-    if (nextInlineSpecial(source, 0, options.gfm) === source.length) {
-      return { nodes: [{ kind: "text", text: source }], unresolved: EMPTY_UNRESOLVED };
+    if (source === "") return { nodes: EMPTY_NODES, unresolved: EMPTY_UNRESOLVED };
+    if (!special.test(source)) {
+      return { nodes: EMPTY_NODES, unresolved: EMPTY_UNRESOLVED, plain: source };
     }
     return new InlineParser(source, options).parse();
   }
@@ -925,11 +919,11 @@ export function parseInlineLines(lines: string[], options: InlineOptions): Inlin
     } else if (line.length > 0 && (line.endsWith(" ") || line.endsWith("\t"))) {
       plain = false;
     }
-    if (plain && nextInlineSpecial(line, 0, options.gfm) !== line.length) plain = false;
+    if (plain && special.test(line)) plain = false;
     source += line;
   }
   if (plain && source !== "") {
-    return { nodes: [{ kind: "text", text: source }], unresolved: EMPTY_UNRESOLVED };
+    return { nodes: EMPTY_NODES, unresolved: EMPTY_UNRESOLVED, plain: source };
   }
   return new InlineParser(source, options).parse();
 }

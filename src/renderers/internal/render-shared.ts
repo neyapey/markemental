@@ -329,7 +329,13 @@ export class FragmentApplier {
     }
     const heading = block.kind === "heading";
     const tag = heading ? `h${block.level ?? 1}` : "p";
-    const parsed = parseInlineLines(block.lines, heading ? this.#inlineNoBreaks : this.#inlineBreaks);
+    const inlineOptions = heading ? this.#inlineNoBreaks : this.#inlineBreaks;
+    const parsed = parseInlineLines(block.lines, inlineOptions);
+    if (parsed.plain !== undefined) {
+      if (bare) this.#target.appendText(parent as NodeId, parsed.plain);
+      else this.#target.append(parent, tag, parsed.plain);
+      return;
+    }
     const only = parsed.nodes.length === 1 ? parsed.nodes[0] : undefined;
     if (
       parsed.unresolved.length === 0 &&
@@ -463,7 +469,11 @@ export class FragmentApplier {
       this.#discardSubtree(block.id);
       block.id = this.#target.replaceWithEmpty(block.id, block.tag);
       const parsed = parseInlineLines(block.lines, block.heading ? this.#inlineNoBreaks : this.#inlineBreaks);
-      emitInlineNodes(this.#target, block.id, parsed.nodes);
+      if (parsed.plain !== undefined) {
+        this.#target.appendText(block.id, parsed.plain);
+      } else {
+        emitInlineNodes(this.#target, block.id, parsed.nodes);
+      }
       block.unresolved = new Set(parsed.unresolved);
       block.discarded = false;
     }
@@ -509,6 +519,10 @@ export class FragmentApplier {
 
   #fillCell(id: NodeId, tag: string, text: string): void {
     const parsed = parseInlineLines([text], this.#inlineBreaks);
+    if (parsed.plain !== undefined) {
+      this.#target.appendText(id, parsed.plain);
+      return;
+    }
     emitInlineNodes(this.#target, id, parsed.nodes);
     if (parsed.unresolved.length === 0) return;
     this.#retainedBlocks.push({

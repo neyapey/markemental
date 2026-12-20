@@ -289,11 +289,28 @@ export function cleanUrl(url: string): string {
 export function isAllowedUrl(url: string): boolean {
   if (!isAsciiLetterCp(url.charCodeAt(0))) return true;
   let i = 1;
-  while (i < url.length) {
+  const len = url.length;
+  while (i < len) {
     const cp = url.charCodeAt(i);
     if (cp === 0x3a) {
-      const scheme = url.slice(0, i).toLowerCase();
-      return scheme === "http" || scheme === "https";
+      if (i === 4) {
+        return (
+          (url.charCodeAt(0) | 32) === 0x68 &&
+          (url.charCodeAt(1) | 32) === 0x74 &&
+          (url.charCodeAt(2) | 32) === 0x74 &&
+          (url.charCodeAt(3) | 32) === 0x70
+        );
+      }
+      if (i === 5) {
+        return (
+          (url.charCodeAt(0) | 32) === 0x68 &&
+          (url.charCodeAt(1) | 32) === 0x74 &&
+          (url.charCodeAt(2) | 32) === 0x74 &&
+          (url.charCodeAt(3) | 32) === 0x70 &&
+          (url.charCodeAt(4) | 32) === 0x73
+        );
+      }
+      return false;
     }
     if (!isAsciiAlnumCp(cp) && cp !== 0x2b && cp !== 0x2e && cp !== 0x2d) return true;
     i++;
@@ -331,15 +348,21 @@ const FOLD_EXCEPTIONS: Record<string, string> = {
  */
 export function normalizeLabel(label: string): string {
   let ascii = true;
+  let hasUpper = false;
+  let hasWhitespace = false;
   for (let i = 0; i < label.length; i++) {
-    if (label.charCodeAt(i) >= 0x80) {
+    const cp = label.charCodeAt(i);
+    if (cp >= 0x80) {
       ascii = false;
       break;
     }
+    if (cp >= 0x41 && cp <= 0x5a) hasUpper = true;
+    else if (cp === 0x20 || cp === 0x09 || cp === 0x0a || cp === 0x0d) hasWhitespace = true;
   }
   let folded: string;
   if (ascii) {
-    folded = label.toLowerCase();
+    if (!hasWhitespace) return hasUpper ? label.toLowerCase() : label;
+    folded = hasUpper ? label.toLowerCase() : label;
   } else {
     let expanded = "";
     for (const ch of label) expanded += FOLD_EXCEPTIONS[ch] ?? ch;
