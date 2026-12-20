@@ -24,6 +24,7 @@ Tags used below: **[agent]** items apply only to AI agents (humans skip them). *
 - [ ] Versions, changelog and tags follow §11. Only the maintainer-requested release commit (§12) changes `version`.
 - [ ] No new dependency of any kind (runtime or dev) without maintainer approval (§6). The package has **zero runtime dependencies**; adding one is exceptional.
 - [ ] Toolchain needs Node 22+; the published package must keep running on Node 18+ (`engines`).
+- [ ] Keep scratch, benchmark and temporary files in the project's gitignored `temp/` folder, not `/tmp` or other system temp locations. Never commit `temp/`.
 
 ### 0.1 Notification format ([agent] to [person])
 
