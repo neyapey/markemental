@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-20
+
+### Changed
+
+- Improved CommonMark renderer performance with faster inline scanning, plain-text fast paths, and lower-allocation URL, label, and code-span handling. Rendering behavior and public API are unchanged.
+
 ## [0.7.0] - 2026-12-20
 
 ### Added
@@ -29,5 +35,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Baseline: this changelog starts at the current version. Earlier changes are not reconstructed here; see the git history.
 
-[Unreleased]: https://github.com/neyapey/markemental/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/neyapey/markemental/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/neyapey/markemental/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/neyapey/markemental/compare/v0.6.0...v0.7.0

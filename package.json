@@ -1,6 +1,6 @@
 {
   "name": "markemental",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Incremental modular markdown renderer",
   "type": "module",
   "sideEffects": false,
