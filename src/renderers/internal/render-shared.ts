@@ -66,23 +66,25 @@ interface OpenTable {
  */
 export function emitInlineNodes(target: HTMLTarget, parentId: NodeId, nodes: InlineNode[]): void {
   let text = "";
-  const flushText = (): void => {
-    if (text !== "") target.appendText(parentId, text);
-    text = "";
-  };
   for (const node of nodes) {
     switch (node.kind) {
       case "text":
         text += node.text;
         break;
       case "code":
-        flushText();
+        if (text !== "") {
+          target.appendText(parentId, text);
+          text = "";
+        }
         target.append(parentId, "code", node.text);
         break;
       case "em":
       case "strong":
       case "del": {
-        flushText();
+        if (text !== "") {
+          target.appendText(parentId, text);
+          text = "";
+        }
         const tag = node.kind === "em" ? "em" : node.kind === "strong" ? "strong" : "del";
         const only = node.children.length === 1 ? (node.children[0] as InlineNode) : undefined;
         if (only !== undefined && only.kind === "text") {
@@ -93,7 +95,10 @@ export function emitInlineNodes(target: HTMLTarget, parentId: NodeId, nodes: Inl
         break;
       }
       case "link": {
-        flushText();
+        if (text !== "") {
+          target.appendText(parentId, text);
+          text = "";
+        }
         const attrs: Record<string, string> =
           node.title === null ? { href: node.dest } : { href: node.dest, title: node.title };
         const only = node.children.length === 1 ? (node.children[0] as InlineNode) : undefined;
@@ -106,7 +111,10 @@ export function emitInlineNodes(target: HTMLTarget, parentId: NodeId, nodes: Inl
         break;
       }
       case "image":
-        flushText();
+        if (text !== "") {
+          target.appendText(parentId, text);
+          text = "";
+        }
         target.appendEmpty(
           parentId,
           "img",
@@ -116,7 +124,10 @@ export function emitInlineNodes(target: HTMLTarget, parentId: NodeId, nodes: Inl
         );
         break;
       case "br":
-        flushText();
+        if (text !== "") {
+          target.appendText(parentId, text);
+          text = "";
+        }
         target.appendEmpty(parentId, "br");
         break;
       case "softbreak":
@@ -124,7 +135,7 @@ export function emitInlineNodes(target: HTMLTarget, parentId: NodeId, nodes: Inl
         break;
     }
   }
-  flushText();
+  if (text !== "") target.appendText(parentId, text);
 }
 
 /**
@@ -176,13 +187,13 @@ export class FragmentApplier {
     // itself to its list forever.
     if (fragment.kind === "itemEnd" || fragment.kind === "listEnd" || fragment.kind === "quoteEnd") {
       this.#applyEnd(fragment.kind);
-      this.#journalToOpen(fragment);
+      if (this.#openItems !== 0) this.#journalToOpen(fragment);
       return;
     }
     // Notifications journal selectively: refDef is stream state, never
     // content, and listLoose journals only to ancestors (see #applyLoose),
     // since replaying it into its own list would flip forever.
-    if (fragment.kind !== "refDef" && fragment.kind !== "listLoose") {
+    if (fragment.kind !== "refDef" && fragment.kind !== "listLoose" && this.#openItems !== 0) {
       this.#journalToOpen(fragment);
     }
     switch (fragment.kind) {
@@ -292,7 +303,11 @@ export class FragmentApplier {
   #applyBlock(block: Block): void {
     const top = this.#stack[this.#stack.length - 1];
     const bare = block.kind === "paragraph" && top !== undefined && top.kind === "item" && !top.loose;
-    const parent = bare ? (top as ItemFrame).id : this.#parent();
+    let parent: NodeId | null;
+    if (bare) parent = (top as ItemFrame).id;
+    else if (top === undefined) parent = null;
+    else if (top.kind === "item" || top.kind === "quote") parent = top.id;
+    else parent = this.#parent();
     if (block.kind === "rule") {
       this.#target.appendEmpty(parent, "hr");
       return;

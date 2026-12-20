@@ -818,6 +818,7 @@ function bottomIndex(char: string, canOpen: boolean, origLength: number): number
  * @param runs - Delimiter runs in source order.
  */
 export function processEmphasis(nodes: InlineNode[], runs: Delimiter[]): void {
+  if (runs.length === 0) return;
   // Lower bounds per (char, can-open, length mod 3): a failed closer proves
   // same-class followers need not look beneath it.
   const bottoms: Array<Delimiter | null> = [];
@@ -829,7 +830,8 @@ export function processEmphasis(nodes: InlineNode[], runs: Delimiter[]): void {
       closerIdx++;
       continue;
     }
-    const bottom = bottoms[bottomIndex(closer.char, closer.canOpen, closer.origLength)];
+    const bottomSlot = bottomIndex(closer.char, closer.canOpen, closer.origLength);
+    const bottom = bottoms[bottomSlot];
     let openerIdx = closerIdx - 1;
     let odd = false;
     while (openerIdx >= 0) {
@@ -839,18 +841,21 @@ export function processEmphasis(nodes: InlineNode[], runs: Delimiter[]): void {
         openerIdx--;
         continue;
       }
+      if (opener.char !== closer.char || !opener.canOpen) {
+        openerIdx--;
+        continue;
+      }
       odd =
         (closer.canOpen || opener.canClose) &&
         closer.origLength % 3 !== 0 &&
         (opener.origLength + closer.origLength) % 3 === 0;
       // Strikethrough only ever consumes pairs; lone `~` runs never match.
       const pairOk = closer.char !== "~" || (opener.length >= 2 && closer.length >= 2);
-      if (opener.char === closer.char && opener.canOpen && !odd && pairOk) break;
+      if (!odd && pairOk) break;
       openerIdx--;
     }
     if (openerIdx < 0 || runs[openerIdx] === bottom) {
-      bottoms[bottomIndex(closer.char, closer.canOpen, closer.origLength)] =
-        closerIdx > 0 ? (runs[closerIdx - 1] as Delimiter) : null;
+      bottoms[bottomSlot] = closerIdx > 0 ? (runs[closerIdx - 1] as Delimiter) : null;
       if (!closer.canOpen) closer.dead = true;
       closerIdx++;
       continue;
@@ -867,12 +872,14 @@ export function processEmphasis(nodes: InlineNode[], runs: Delimiter[]): void {
     const children = nodes.splice(at + 1, to - at - 1);
     nodes.splice(at + 1, 0, { kind: tag, children } as InlineNode);
     for (let k = openerIdx + 1; k < closerIdx; k++) (runs[k] as Delimiter).dead = true;
+    let closerPos = at + 2;
     if (opener.length === 0) {
-      nodes.splice(nodes.indexOf(opener.node), 1);
+      nodes.splice(at, 1);
       opener.dead = true;
+      closerPos--;
     }
     if (closer.length === 0) {
-      nodes.splice(nodes.indexOf(closer.node), 1);
+      nodes.splice(closerPos, 1);
       closer.dead = true;
       closerIdx++;
     }
@@ -909,10 +916,20 @@ export function parseInlineLines(lines: string[], options: InlineOptions): Inlin
     return new InlineParser(source, options).parse();
   }
   let source = "";
+  let plain = true;
   for (let at = 0; at < len; at++) {
     if (at > 0) source += "\n";
-    const line = lines[at] as string;
-    source += !options.hardBreaks || at === len - 1 ? stripTrailingSpacesTabs(line) : line;
+    let line = lines[at] as string;
+    if (!options.hardBreaks || at === len - 1) {
+      line = stripTrailingSpacesTabs(line);
+    } else if (line.length > 0 && (line.endsWith(" ") || line.endsWith("\t"))) {
+      plain = false;
+    }
+    if (plain && nextInlineSpecial(line, 0, options.gfm) !== line.length) plain = false;
+    source += line;
+  }
+  if (plain && source !== "") {
+    return { nodes: [{ kind: "text", text: source }], unresolved: EMPTY_UNRESOLVED };
   }
   return new InlineParser(source, options).parse();
 }

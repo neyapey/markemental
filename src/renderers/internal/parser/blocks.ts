@@ -216,6 +216,10 @@ export interface ListMarker {
   start: number;
   /** Columns from the container content start where item content begins. */
   contentIndent: number;
+  /** Columns of indentation before the marker. */
+  indent: number;
+  /** Offset of the marker's first character in the line. */
+  startOffset: number;
   /** Scan positioned at the item content. */
   content: ScanState;
   /** True when nothing but whitespace follows the marker. */
@@ -249,6 +253,7 @@ export function matchListMarkerAt(line: string, probe: ScanState, indent: number
   const len = line.length;
   let offset = probe.offset;
   let column = probe.column;
+  const startOffset = offset;
   if (offset >= len) return null;
   const firstCode = line.charCodeAt(offset);
   let ordered = false;
@@ -304,6 +309,8 @@ export function matchListMarkerAt(line: string, probe: ScanState, indent: number
       kind,
       start,
       contentIndent: markerColumn + width + 1,
+      indent,
+      startOffset,
       content: { offset, column, tabFill: 0 },
       empty: true,
     };
@@ -331,6 +338,8 @@ export function matchListMarkerAt(line: string, probe: ScanState, indent: number
       kind,
       start,
       contentIndent: markerColumn + width + 1,
+      indent,
+      startOffset,
       content: { offset: contentOffset, column: contentColumn, tabFill: contentTabFill },
       empty: false,
     };
@@ -340,6 +349,8 @@ export function matchListMarkerAt(line: string, probe: ScanState, indent: number
     kind,
     start,
     contentIndent: markerColumn + width + spaces,
+    indent,
+    startOffset,
     content: { offset, column, tabFill: 0 },
     empty: false,
   };

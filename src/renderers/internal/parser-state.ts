@@ -6,7 +6,6 @@ import {
   consumeQuoteMarkerAt,
   isBlankLine,
   isFenceClose,
-  isRuleLine,
   isRuleLineAt,
   matchFenceOpenAt,
   matchHeadingAt,
@@ -144,15 +143,16 @@ export class BlockParserState {
     const s = startScan();
     const matched = this._matchContainers(line, s);
     if (matched === SIBLING_DONE) return;
+    const blank = isBlankLine(line);
     if (matched < this._frames.length) {
       // Fenced code takes no lazy lines: anything unmatched ends it.
       this._finalizeLeaf();
       this._closeFrames(matched);
-      if (isBlankLine(line)) this._blankLine(line);
+      if (blank) this._blankLine(line);
       else this._contentLine(line);
       return;
     }
-    if (!isBlankLine(line) && isFenceClose(line, s, fence.marker, fence.length)) {
+    if (!blank && isFenceClose(line, s, fence.marker, fence.length)) {
       this._emitBlock({
         kind: "fence",
         lines: fence.content,
@@ -161,7 +161,10 @@ export class BlockParserState {
       this._leaf = null;
       return;
     }
-    consumeIndent(line, s, Math.min(fence.indent, measureIndent(line, s)));
+    if (fence.indent > 0) {
+      const indent = measureIndent(line, s);
+      if (indent > 0) consumeIndent(line, s, Math.min(fence.indent, indent));
+    }
     fence.content.push(restText(line, s));
   }
 
@@ -174,6 +177,7 @@ export class BlockParserState {
    * @returns How many leading frames matched.
    */
   protected _matchContainers(line: string, s: ScanState): number {
+    const blank = isBlankLine(line);
     let k = 0;
     while (k < this._frames.length) {
       const frame = this._frames[k] as Frame;
@@ -189,17 +193,17 @@ export class BlockParserState {
         if (item === undefined || item.kind !== "item") return k;
         // A blank line matches item indents vacuously: there is no content
         // to contradict them. Quotes still need their marker.
-        if (isBlankLine(line)) {
+        if (blank) {
           k += 2;
           continue;
         }
         const marker = matchListMarker(line, s);
         if (
           marker !== null &&
-          !isRuleLine(line, s) &&
+          !isRuleLineAt(line, marker.startOffset) &&
           marker.ordered === frame.ordered &&
           marker.kind === frame.listKind &&
-          (item.abandoned || markerColumn(line, s) < item.contentIndent)
+          (item.abandoned || marker.indent < item.contentIndent)
         ) {
           this._siblingItem(k, marker);
           this._blockStarts(line, marker.content);
@@ -273,7 +277,7 @@ export class BlockParserState {
     // during matching) rejoins it.
     const stranded = this._frames[matched] as Frame | undefined;
     if (stranded?.kind === "item" && stranded.abandoned) matched--;
-    if (isBlankLine(restText(line, s))) {
+    if (isBlankRemainder(line, s)) {
       // A blank remainder spares lists even when deeper containers did not
       // match: the line is blank where it counts.
       this._blankLine(line);
@@ -703,11 +707,15 @@ export class BlockParserState {
 }
 
 /**
- * Columns from the scan to a list marker matched at it.
+ * Whether the remainder of a line from a scan is blank.
  */
-function markerColumn(line: string, s: ScanState): number {
-  const probe = cloneScan(s);
-  return consumeIndentRun(line, probe);
+function isBlankRemainder(line: string, s: ScanState): boolean {
+  let i = s.tabFill > 0 ? s.offset + 1 : s.offset;
+  for (; i < line.length; i++) {
+    const code = line.charCodeAt(i);
+    if (code !== 32 && code !== 9) return false;
+  }
+  return true;
 }
 
 /**
@@ -757,9 +765,20 @@ function stripTrailingSpacesTabs(text: string): string {
 }
 
 function firstInfoWord(info: string): string | undefined {
-  const word = stripLeadingSpacesTabs(info).split(" ")[0] as string;
-  const tabbed = word.split("\t")[0] as string;
-  return tabbed === "" ? undefined : tabbed;
+  const len = info.length;
+  let start = 0;
+  while (start < len) {
+    const code = info.charCodeAt(start);
+    if (code !== 32 && code !== 9) break;
+    start++;
+  }
+  let end = start;
+  while (end < len) {
+    const code = info.charCodeAt(end);
+    if (code === 32 || code === 9) break;
+    end++;
+  }
+  return end === start ? undefined : info.slice(start, end);
 }
 
 /**
@@ -940,23 +959,27 @@ function complete(
 
 /** Line index (0-based) of the offset. */
 function lineOf(text: string, offset: number): number {
+  const limit = Math.min(offset, text.length);
   let line = 0;
-  for (let i = 0; i < offset && i < text.length; i++) {
-    if (text[i] === "\n") line++;
+  let at = -1;
+  for (;;) {
+    const next = text.indexOf("\n", at + 1);
+    if (next === -1 || next >= limit) return line;
+    at = next;
+    line++;
   }
-  return line;
 }
 
 /** Offset just past the end of a line index (before its line break). */
 function destEnd(text: string, destLine: number): number {
-  let line = 0;
-  let i = 0;
-  while (i < text.length && line < destLine) {
-    if (text[i] === "\n") line++;
-    i++;
+  let start = 0;
+  for (let line = 0; line < destLine; line++) {
+    const next = text.indexOf("\n", start);
+    if (next === -1) return text.length;
+    start = next + 1;
   }
-  while (i < text.length && text[i] !== "\n") i++;
-  return i;
+  const next = text.indexOf("\n", start);
+  return next === -1 ? text.length : next;
 }
 
 /** Whether an unclosed label could still complete: no nested open. */
