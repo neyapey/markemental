@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-25
+
 ### Added
 
 - GFM task list items: a list item's first paragraph starting with `[ ]`, `[x]`, or `[X]` (plus whitespace) renders a disabled checkbox in that paragraph, tight or loose, including nested lists and forward-reference corrections.
@@ -48,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Baseline: this changelog starts at the current version. Earlier changes are not reconstructed here; see the git history.
 
-[Unreleased]: https://github.com/neyapey/markemental/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/neyapey/markemental/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/neyapey/markemental/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/neyapey/markemental/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/neyapey/markemental/compare/v0.6.0...v0.7.0
