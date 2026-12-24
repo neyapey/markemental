@@ -76,12 +76,11 @@ type Leaf =
 
 function paragraphBlock(leaf: Extract<Leaf, { kind: "para" }>): Block {
   const task = leaf.task;
-  if (task?.rest === undefined) {
-    return {
-      kind: "paragraph",
-      lines: leaf.lines,
-      task: task === undefined ? undefined : { checked: task.checked },
-    };
+  if (task === undefined) {
+    return { kind: "paragraph", lines: leaf.lines };
+  }
+  if (task.rest === undefined) {
+    return { kind: "paragraph", lines: leaf.lines, task: { checked: task.checked } };
   }
   const lines = leaf.lines.slice();
   lines[0] = task.rest;

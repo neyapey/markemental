@@ -294,13 +294,36 @@ export function isAllowedUrl(url: string): boolean {
   while (i < len) {
     const cp = url.charCodeAt(i);
     if (cp === 0x3a) {
-      const scheme = url.slice(0, i).toLowerCase();
-      return (
-        scheme === "http" ||
-        scheme === "https" ||
-        scheme === "mailto" ||
-        scheme === "xmpp"
-      );
+      if (i === 4) {
+        const c0 = url.charCodeAt(0) | 32;
+        const c1 = url.charCodeAt(1) | 32;
+        const c2 = url.charCodeAt(2) | 32;
+        const c3 = url.charCodeAt(3) | 32;
+        return (
+          (c0 === 0x68 && c1 === 0x74 && c2 === 0x74 && c3 === 0x70) ||
+          (c0 === 0x78 && c1 === 0x6d && c2 === 0x70 && c3 === 0x70)
+        );
+      }
+      if (i === 5) {
+        return (
+          (url.charCodeAt(0) | 32) === 0x68 &&
+          (url.charCodeAt(1) | 32) === 0x74 &&
+          (url.charCodeAt(2) | 32) === 0x74 &&
+          (url.charCodeAt(3) | 32) === 0x70 &&
+          (url.charCodeAt(4) | 32) === 0x73
+        );
+      }
+      if (i === 6) {
+        return (
+          (url.charCodeAt(0) | 32) === 0x6d &&
+          (url.charCodeAt(1) | 32) === 0x61 &&
+          (url.charCodeAt(2) | 32) === 0x69 &&
+          (url.charCodeAt(3) | 32) === 0x6c &&
+          (url.charCodeAt(4) | 32) === 0x74 &&
+          (url.charCodeAt(5) | 32) === 0x6f
+        );
+      }
+      return false;
     }
     if (!isAsciiAlnumCp(cp) && cp !== 0x2b && cp !== 0x2e && cp !== 0x2d) return true;
     i++;

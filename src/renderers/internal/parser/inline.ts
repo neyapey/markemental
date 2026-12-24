@@ -907,6 +907,7 @@ export function processEmphasis(nodes: InlineNode[], runs: Delimiter[]): void {
       closerIdx++;
       continue;
     }
+    const strikethrough = closer.char === "~";
     const bottomSlot = bottomIndex(closer.char, closer.canOpen, closer.origLength);
     const bottom = bottoms[bottomSlot];
     let openerIdx = closerIdx - 1;
@@ -922,12 +923,12 @@ export function processEmphasis(nodes: InlineNode[], runs: Delimiter[]): void {
         openerIdx--;
         continue;
       }
-      if (closer.char === "~" && opener.origLength !== closer.origLength) {
+      if (strikethrough && opener.origLength !== closer.origLength) {
         openerIdx--;
         continue;
       }
       odd =
-        closer.char !== "~" &&
+        !strikethrough &&
         (closer.canOpen || opener.canClose) &&
         closer.origLength % 3 !== 0 &&
         (opener.origLength + closer.origLength) % 3 === 0;
@@ -941,14 +942,12 @@ export function processEmphasis(nodes: InlineNode[], runs: Delimiter[]): void {
       continue;
     }
     const opener = runs[openerIdx] as Delimiter;
-    const use =
-      closer.char === "~"
-        ? opener.length
-        : opener.length >= 2 && closer.length >= 2
-          ? 2
-          : 1;
-    const tag: "em" | "strong" | "del" =
-      closer.char === "~" ? "del" : use === 2 ? "strong" : "em";
+    const use = strikethrough
+      ? opener.length
+      : opener.length >= 2 && closer.length >= 2
+        ? 2
+        : 1;
+    const tag: "em" | "strong" | "del" = strikethrough ? "del" : use === 2 ? "strong" : "em";
     const at = nodes.indexOf(opener.node);
     const to = nodes.indexOf(closer.node);
     opener.length -= use;
