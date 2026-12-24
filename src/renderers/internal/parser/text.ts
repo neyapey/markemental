@@ -274,9 +274,9 @@ export function cleanUrl(url: string): string {
 }
 
 /**
- * Whether a cleaned destination may link: `http:`, `https:`, `mailto:`,
- * and `xmpp:` schemes, or schemeless paths, queries, and fragments.
- * Anything else stays literal text until the sanitizer supports it
+ * Whether a cleaned destination may link: `http:`, `https:`, and `mailto:`,
+ * plus `xmpp:` when GFM is enabled, or schemeless paths, queries, and
+ * fragments. Anything else stays literal text until the sanitizer supports it
  * (SPEC.md §7.7).
  *
  * @remarks
@@ -285,9 +285,10 @@ export function cleanUrl(url: string): string {
  * scan the way browsers would parse them.
  *
  * @param url - Cleaned destination text.
+ * @param gfm - Whether GFM-only schemes are enabled.
  * @returns True when the destination may link.
  */
-export function isAllowedUrl(url: string): boolean {
+export function isAllowedUrl(url: string, gfm = false): boolean {
   if (!isAsciiLetterCp(url.charCodeAt(0))) return true;
   let i = 1;
   const len = url.length;
@@ -301,7 +302,7 @@ export function isAllowedUrl(url: string): boolean {
         const c3 = url.charCodeAt(3) | 32;
         return (
           (c0 === 0x68 && c1 === 0x74 && c2 === 0x74 && c3 === 0x70) ||
-          (c0 === 0x78 && c1 === 0x6d && c2 === 0x70 && c3 === 0x70)
+          (gfm && c0 === 0x78 && c1 === 0x6d && c2 === 0x70 && c3 === 0x70)
         );
       }
       if (i === 5) {

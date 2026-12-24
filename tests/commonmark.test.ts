@@ -109,6 +109,17 @@ describe("link destination allowlist", () => {
     await expect(render("![a](/pic.png)\n")).resolves.toContain('src="/pic.png"');
   });
 
+  it("allows mailto links but keeps GFM-only xmpp destinations literal", async () => {
+    await expect(render("[a](mailto:x@y.z)\n")).resolves.toBe(
+      '<p><a href="mailto:x@y.z">a</a></p>',
+    );
+    await expect(render("<x@y.z>\n")).resolves.toBe(
+      '<p><a href="mailto:x@y.z">x@y.z</a></p>',
+    );
+    await expect(render("[a](xmpp:x@y.z)\n")).resolves.toBe("<p>a</p>");
+    await expect(render("<xmpp:x@y.z>\n")).resolves.toBe("<p>&lt;xmpp:x@y.z&gt;</p>");
+  });
+
   it("keeps disallowed destinations literal", async () => {
     await expect(render("[a](javascript:alert(1))\n")).resolves.toBe("<p>a</p>");
     await expect(render("[a](JAVASCRIPT:alert(1))\n")).resolves.toBe("<p>a</p>");

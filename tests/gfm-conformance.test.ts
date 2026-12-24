@@ -30,7 +30,7 @@ for (const n of [
 }
 
 /**
- * Spec examples pinned for link destinations outside the allowlist
+ * Spec examples pinned for link destinations outside the GFM allowlist
  * (`http:`, `https:`, `mailto:`, `xmpp:`, schemeless paths): other autolink
  * schemes stay literal until the sanitizer supports them (SPEC.md §7.7).
  */

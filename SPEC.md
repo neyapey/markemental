@@ -273,9 +273,10 @@ Sanitization is the renderer's job: anything untrusted
 passed through — raw HTML, link and image targets — MUST
 be filtered before calling the target, which never filters
 (§3.8). Current status, stated honestly: link and image
-targets pass through an allowlist (`http:`, `https:`,
-`mailto:`, `xmpp:`, schemeless paths, queries, and fragments
-— §7.6), with other schemes staying literal; raw HTML is
+targets pass through an allowlist (`http:`, `https:`, and
+`mailto:` in both flavors, `xmpp:` in GFM only, schemeless
+paths, queries, and fragments — §7.6), with other schemes
+staying literal; raw HTML is
 escaped (§7.7) rather than passing through at all. Full
 filtering — HTML passthrough plus further schemes — is
 the integrated-sanitizer roadmap item; until then, no
@@ -662,18 +663,18 @@ literal.
   definitions. Links never nest; images may contain
   them. A link whose label is undefined stays literal
   and re-resolves if its definition arrives later
-  (§7.3). Destinations allow only `http:`, `https:`,
-  `mailto:`, `xmpp:`, and schemeless paths, queries, and
-  fragments; other schemes keep their children without
-  the anchor (§7.7).
+  (§7.3). Destinations allow only `http:`, `https:`, `mailto:`,
+  and (GFM only) `xmpp:`, plus schemeless paths, queries, and
+  fragments; other schemes keep their children without the
+  anchor (§7.7).
 - Images: `![alt](dest)` forms matching links; `alt`
   is the plain label text. The destination allowlist
   matches links; disallowed images keep their alt
   text.
 - Autolinks: `<scheme:...>` (2–32 character scheme)
-  links for `http:`, `https:`, `mailto:`, and `xmpp:`;
-  email `<user@host>` forms link via `mailto:`; other
-  angle-bracket forms stay literal (§7.7).
+  links for `http:`, `https:`, and `mailto:`, plus `xmpp:` in
+  GFM only; email `<user@host>` forms link via `mailto:`;
+  other angle-bracket forms stay literal (§7.7).
 - Extended autolinks (GFM): bare `www.` domains, `http:`
   and `https:` URLs, emails, and `mailto:`/`xmpp:`
   protocols follow §6.6. Boundary checks run against the
@@ -702,8 +703,8 @@ to replace:
   including the GFM disallowed-tag filter (§12); they
   leave the pin lists as support lands with the
   integrated sanitizer (§13).
-- Link destinations allow only `http:`, `https:`,
-  `mailto:`, `xmpp:`, and schemeless paths, queries, and
+- Link destinations allow only `http:`, `https:`, `mailto:`,
+  and (GFM only) `xmpp:`, plus schemeless paths, queries, and
   fragments; other schemes stay literal (§7.6). The
   suites pin the remaining exotic-scheme examples
   (§12); more schemes come with the integrated sanitizer

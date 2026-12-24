@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **BREAKING:** GFM tables now match GFM 0.29: header and delimiter rows must have the same cell count, escaped pipes stay in cells and decode to `|`, excess body cells are ignored, and `tbody` is emitted only when body rows exist. Tables work inside containers, and a pipe line after paragraph text stays paragraph text unless a delimiter commits the table.
 - **BREAKING:** GFM strikethrough now accepts one or two tildes as `<del>`; runs of three or more tildes stay literal, and the grammar is resolved with emphasis-style flanking and equal-length pairing.
-- **BREAKING:** `mailto:` and `xmpp:` are now allowed link destinations, including for angle and extended autolinks; other non-allowlisted schemes still stay literal.
+- **BREAKING:** `mailto:` is now an allowed link destination in both flavors (unblocking CommonMark email autolinks), and GFM additionally allows `xmpp:` destinations and protocol autolinks; other non-allowlisted schemes still stay literal.
+- Improved GFM parser performance: prose no longer scans for table pipes, extended-autolink scanning is bounded and allocation-light, and email/protocol post-processing is skipped for blocks without `@`. CommonMark parser behavior and speed remain unchanged.
 
 ## [0.7.1] - 2026-12-20
 

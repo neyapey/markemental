@@ -127,7 +127,7 @@ One stream renders one document: after `close`, render the next document with fr
 
 ## MVP limitations
 
-Raw HTML is escaped rather than passed through. Links allow only `http:`, `https:`, `mailto:`, `xmpp:`, paths, queries, and fragments; other destinations stay literal. Footnotes are not implemented.
+Raw HTML is escaped rather than passed through. Links allow `http:`, `https:`, `mailto:`, paths, queries, and fragments, with GFM also allowing `xmpp:`; other destinations stay literal. Footnotes are not implemented.
 
 ## Roadmap
 

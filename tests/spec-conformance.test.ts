@@ -31,7 +31,7 @@ for (const n of [
 
 /**
  * Spec examples pinned for link destinations outside the allowlist
- * (`http:`, `https:`, `mailto:`, `xmpp:`, schemeless paths): exotic autolink
+ * (`http:`, `https:`, `mailto:`, schemeless paths): exotic autolink
  * schemes stay literal until the sanitizer supports them (SPEC.md §7.7).
  * Shrinks the same way as PINS.
  */

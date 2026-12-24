@@ -24,13 +24,33 @@ export type EmailSegment =
   | { kind: "text"; text: string }
   | { kind: "link"; dest: string; label: string };
 
-const CANDIDATE_RE = /www\.|https?:\/\//gi;
-
 function isBoundaryChar(src: string, index: number): boolean {
   if (index === 0) return true;
   const cp = prevCodePoint(src, index);
   if (cp === null || isUnicodeWhitespaceCp(cp)) return true;
   return cp === 0x2a || cp === 0x5f || cp === 0x7e || cp === 0x28;
+}
+
+function httpSchemeLengthAt(src: string, index: number): number {
+  if (
+    (src.charCodeAt(index) | 32) !== 0x68 ||
+    (src.charCodeAt(index + 1) | 32) !== 0x74 ||
+    (src.charCodeAt(index + 2) | 32) !== 0x74 ||
+    (src.charCodeAt(index + 3) | 32) !== 0x70
+  ) {
+    return 0;
+  }
+  if (src.charCodeAt(index + 4) === 0x3a) {
+    return src.charCodeAt(index + 5) === 0x2f && src.charCodeAt(index + 6) === 0x2f ? 7 : 0;
+  }
+  if ((src.charCodeAt(index + 4) | 32) === 0x73) {
+    return src.charCodeAt(index + 5) === 0x3a &&
+      src.charCodeAt(index + 6) === 0x2f &&
+      src.charCodeAt(index + 7) === 0x2f
+      ? 8
+      : 0;
+  }
+  return 0;
 }
 
 function isAsciiWhitespace(code: number): boolean {
@@ -39,25 +59,31 @@ function isAsciiWhitespace(code: number): boolean {
 
 /**
  * Find the start of the next extended `www.` or `http(s)://` autolink
- * candidate at or after `from`.
+ * candidate at or after `from`, before `limit`.
  *
  * @param src - Inline source text.
  * @param from - Offset to search from.
+ * @param limit - Exclusive upper bound for a candidate start.
  * @returns Candidate start offset, or -1.
  */
-export function findExtendedUrlStart(src: string, from: number): number {
-  if (from >= src.length) return -1;
-  CANDIDATE_RE.lastIndex = from;
-  for (;;) {
-    const match = CANDIDATE_RE.exec(src);
-    if (match === null) return -1;
-    const index = match.index;
-    const text = src.slice(index);
-    const isWww = text.startsWith("www.");
-    const isUrl = /^https?:\/\//i.test(text);
-    if ((isWww || isUrl) && isBoundaryChar(src, index)) return index;
-    CANDIDATE_RE.lastIndex = index + 1;
+export function findExtendedUrlStart(src: string, from: number, limit = src.length): number {
+  const end = limit < src.length ? limit : src.length;
+  for (let i = from; i < end; i++) {
+    const code = src.charCodeAt(i);
+    if (code === 0x77) {
+      if (
+        src.charCodeAt(i + 1) === 0x77 &&
+        src.charCodeAt(i + 2) === 0x77 &&
+        src.charCodeAt(i + 3) === 0x2e &&
+        isBoundaryChar(src, i)
+      ) {
+        return i;
+      }
+    } else if ((code === 0x68 || code === 0x48) && httpSchemeLengthAt(src, i) !== 0) {
+      if (isBoundaryChar(src, i)) return i;
+    }
   }
+  return -1;
 }
 
 /**
@@ -93,18 +119,29 @@ function scanDomain(src: string, start: number, requirePeriod: boolean): number 
     if (!isDomainChar(cp)) break;
     i += cp > 0xffff ? 2 : 1;
   }
-  const raw = src.slice(start, i);
-  const trimmed = raw.replace(/\.+$/, "");
-  if (trimmed === "") return -1;
-  const segments = trimmed.split(".");
-  for (const segment of segments) {
-    if (segment === "") return -1;
+  let end = i;
+  while (end > start && src.charCodeAt(end - 1) === 0x2e) end--;
+  if (end === start) return -1;
+  let periods = 0;
+  let segmentHasChars = false;
+  let lastSegmentUnderscore = false;
+  let previousSegmentUnderscore = false;
+  for (let k = start; k < end; k++) {
+    const code = src.charCodeAt(k);
+    if (code === 0x2e) {
+      if (!segmentHasChars) return -1;
+      periods++;
+      previousSegmentUnderscore = lastSegmentUnderscore;
+      lastSegmentUnderscore = false;
+      segmentHasChars = false;
+    } else {
+      if (code === 0x5f) lastSegmentUnderscore = true;
+      segmentHasChars = true;
+    }
   }
-  if (requirePeriod && segments.length < 2) return -1;
-  const lastTwo = segments.slice(-2);
-  if (lastTwo.some((segment) => segment.includes("_"))) {
-    if (segments.length <= 11) return -1;
-  }
+  if (!segmentHasChars) return -1;
+  if (requirePeriod && periods === 0) return -1;
+  if ((lastSegmentUnderscore || previousSegmentUnderscore) && periods + 1 <= 11) return -1;
   return i;
 }
 
@@ -168,18 +205,17 @@ function autolinkDelim(src: string, start: number, end: number): number {
  */
 export function matchExtendedUrlAutolink(src: string, index: number): ExtendedAutolink | null {
   if (!isBoundaryChar(src, index)) return null;
-  const rest = src.slice(index);
   let domainStart: number;
   let www = false;
   let destPrefix = "";
-  if (rest.startsWith("www.")) {
+  if (src.startsWith("www.", index)) {
     domainStart = index;
     www = true;
     destPrefix = "http://";
   } else {
-    const match = /^https?:\/\//i.exec(rest);
-    if (match === null) return null;
-    domainStart = index + match[0].length;
+    const schemeLength = httpSchemeLengthAt(src, index);
+    if (schemeLength === 0) return null;
+    domainStart = index + schemeLength;
   }
   const domainEnd = scanDomain(src, domainStart, www);
   if (domainEnd === -1) return null;
@@ -206,7 +242,9 @@ function isAsciiAlnum(code: number): boolean {
 function protocolBefore(text: string, localStart: number, protocol: string): boolean {
   const start = localStart - protocol.length;
   if (start < 0) return false;
-  if (text.slice(start, localStart) !== protocol) return false;
+  for (let i = 0; i < protocol.length; i++) {
+    if (text.charCodeAt(start + i) !== protocol.charCodeAt(i)) return false;
+  }
   if (start > 0 && isAsciiAlnum(text.charCodeAt(start - 1))) return false;
   return true;
 }

@@ -1159,6 +1159,7 @@ export class GFMState extends BlockParserState {
    * @returns True when the line is held as a candidate.
    */
   protected override _tryTableStart(line: string, s: ScanState): boolean {
+    if (!line.includes("|")) return false;
     if (this._leaf !== null && this._leaf.kind !== "para") return false;
     const probe = cloneScan(s);
     consumeIndentRun(line, probe);

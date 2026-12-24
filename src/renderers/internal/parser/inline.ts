@@ -112,8 +112,8 @@ function nextInlineSpecial(src: string, from: number, gfm: boolean, allowAutolin
   const match = re.exec(src);
   let next = match === null ? src.length : match.index;
   if (gfm && allowAutolinks) {
-    const auto = findExtendedUrlStart(src, from);
-    if (auto !== -1 && auto < next) next = auto;
+    const auto = findExtendedUrlStart(src, from, next);
+    if (auto !== -1) next = auto;
   }
   return next;
 }
@@ -261,7 +261,7 @@ class InlineParser {
     }
     this.#brackets.length = 0;
     processEmphasis(this.#out, this.#delims);
-    if (this.#options.gfm) {
+    if (this.#options.gfm && this.#src.includes("@")) {
       consolidateText(this.#out);
       applyEmailAutolinks(this.#out);
     }
@@ -508,7 +508,7 @@ class InlineParser {
     const children = this.#out.splice(top.outIndex);
     const inner = this.#delims.splice(top.delimCount);
     processEmphasis(children, inner);
-    if (!isAllowedUrl(dest)) {
+    if (!isAllowedUrl(dest, this.#options.gfm)) {
       // Disallowed destinations stay literal: links keep their children
       // without the anchor; images keep their alt text. Outer brackets
       // stay active, since no link formed to forbid them.
@@ -539,15 +539,13 @@ class InlineParser {
     const uri = matchUriAutolink(inner);
     if (uri !== null) {
       const dest = cleanUrl(uri);
-      if (isAllowedUrl(dest)) {
+      if (isAllowedUrl(dest, this.#options.gfm)) {
         this.#out.push({ kind: "link", dest, title: null, children: [{ kind: "text", text: uri }] });
         return close + 1;
       }
     }
-    // TODO(sanitizer): mailto: is not allowlisted yet, so email autolinks
-    // stay literal until the sanitizer supports them.
     const email = matchEmailAutolink(inner);
-    if (email !== null && isAllowedUrl(`mailto:${email}`)) {
+    if (email !== null && isAllowedUrl(`mailto:${email}`, this.#options.gfm)) {
       this.#out.push({
         kind: "link",
         dest: `mailto:${email}`,
