@@ -231,19 +231,20 @@ describe("frame-batched target", () => {
 });
 
 describe("incremental tables", () => {
-  it("commits the table at the delimiter row and streams rows", async () => {
+  it("commits the table at the delimiter row and streams rows with a lazy tbody", async () => {
     const { document, target, html } = makeTestDom();
     const stream = createGFMStream({ container: target, document });
     const writer = stream.getWriter();
     await writer.write("| a | b |\n|---|---|\n");
-    expect(html()).toBe(
-      "<table><thead><tr><th>a</th><th>b</th></tr></thead><tbody></tbody></table>",
-    );
+    expect(html()).toBe("<table><thead><tr><th>a</th><th>b</th></tr></thead></table>");
     await writer.write("| 1 | 2 |\n");
-    expect(html()).toContain("<tbody><tr><td>1</td><td>2</td></tr></tbody>");
+    expect(html()).toBe(
+      "<table><thead><tr><th>a</th><th>b</th></tr></thead>" +
+        "<tbody><tr><td>1</td><td>2</td></tr></tbody></table>",
+    );
     await writer.write("| 3 | 4 |\n");
     expect(html()).toContain("<td>3</td><td>4</td>");
-    await writer.write("after\n");
+    await writer.write("\nafter\n");
     expect(html()).not.toContain("after");
     await writer.close();
     writer.releaseLock();
@@ -272,15 +273,39 @@ describe("incremental tables", () => {
     expect(html()).toBe("");
     runFrames();
     expect(html()).toContain("<table>");
+    expect(html()).not.toContain("<tbody>");
     await writer.write("| 1 |\n");
     // Rows batch like every other update: nothing lands until the frame runs.
     expect(html()).not.toContain("<td>1</td>");
     runFrames();
-    expect(html()).toContain("<td>1</td>");
+    expect(html()).toContain("<tbody><tr><td>1</td></tr></tbody>");
     const closed = writer.close();
     runFrames();
     await closed;
     writer.releaseLock();
+  });
+
+  it("holds task checkboxes and extended autolinks until their paragraph completes", async () => {
+    const { document, target, html } = makeTestDom();
+    const stream = createGFMStream({ container: target, document });
+    const writer = stream.getWriter();
+    await writer.write("- [x] done\n");
+    expect(html()).toBe("<ul><li></li></ul>");
+    await writer.write("\n");
+    expect(html()).toContain("<input type=\"checkbox\" disabled checked> done");
+    await writer.close();
+    writer.releaseLock();
+
+    const auto = makeTestDom();
+    const autoStream = createGFMStream({ container: auto.target, document: auto.document });
+    const autoWriter = autoStream.getWriter();
+    await autoWriter.write("www.example.com\n");
+    expect(auto.html()).toBe("");
+    await autoWriter.close();
+    autoWriter.releaseLock();
+    expect(auto.html()).toBe(
+      "<p><a href=\"http://www.example.com\">www.example.com</a></p>",
+    );
   });
 });
 

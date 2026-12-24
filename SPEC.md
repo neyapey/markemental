@@ -274,9 +274,9 @@ passed through — raw HTML, link and image targets — MUST
 be filtered before calling the target, which never filters
 (§3.8). Current status, stated honestly: link and image
 targets pass through an allowlist (`http:`, `https:`,
-schemeless paths, queries, and fragments — §7.6), with
-other schemes staying literal; raw HTML is escaped
-(§7.7) rather than passing through at all. Full
+`mailto:`, `xmpp:`, schemeless paths, queries, and fragments
+— §7.6), with other schemes staying literal; raw HTML is
+escaped (§7.7) rather than passing through at all. Full
 filtering — HTML passthrough plus further schemes — is
 the integrated-sanitizer roadmap item; until then, no
 built-in output path may be described as safe.
@@ -373,25 +373,78 @@ inheriting flavor code.
 
 ### 6.2 Flavor delta
 
-GFM is CommonMark blocks and inlines plus tables (§6.3)
-and strikethrough (`~~del~~`). Under CommonMark, table
-syntax stays plain paragraph text and `~~` stays literal.
+GFM is CommonMark blocks and inlines plus tables (§6.3),
+task list items (§6.4), strikethrough (§6.5), and extended
+autolinks (§6.6). Under CommonMark, table syntax and task
+markers stay plain paragraph text, `~` stays literal, and
+bare URLs, emails, and mailto:/xmpp: protocols are not
+autolinked.
 
 ### 6.3 Tables
 
 - A table commits at the delimiter row: the preceding pipe
-  line was held as a header candidate (§7.3), and falls
-  back to paragraph text when the next line is not a
-  delimiter.
+  line is held as a header candidate (§7.3), and falls back
+  to paragraph text — joining an open paragraph — when the
+  next line is not a valid delimiter for the same width.
+- Header and delimiter rows MUST have the same cell count.
+  Delimiter cells contain only hyphens with optional leading
+  and/or trailing colons; otherwise no table forms.
+- Escaped pipes (`\|`) stay inside cells and decode to `|`,
+  including inside code and strong spans.
 - After the commit, the header renders immediately and
-  body rows stream one at a time; `tbody` is always
-  emitted, even empty.
+  body rows stream one at a time. `tbody` is created with
+  the first body row and omitted when a table has no body
+  rows.
 - Column widths come from the header row: short rows are
-  padded with empty cells, and extra cells on wide rows
-  are kept as bare unaligned cells.
+  padded with empty cells, and extra cells on wide rows are
+  ignored.
 - Delimiter cells set column alignment (`:` edges → left,
   right, center); columns without alignment carry no
-  attribute. Header cells render as `th`, body cells as `td`.
+  attribute. Header cells render as `th`, body cells as
+  `td`, and alignment applies to both.
+- Tables participate in containers (quotes, lists, items)
+  like other leaf blocks, and end on a blank line, another
+  block-level start, container close, or flush.
+
+### 6.4 Task list items
+
+A GFM list item whose first block is a paragraph beginning
+with a task marker renders a disabled checkbox at the start
+of that paragraph's content. A marker is optional spaces,
+`[`, a whitespace character or `x`/`X`, `]`, followed by
+whitespace; whitespace marks it unchecked, `x`/`X` marks it
+checked (`checked=""` plus `disabled=""` and
+`type="checkbox"`). Markers in ordinary paragraphs, after
+another block in the item, or under CommonMark stay literal.
+
+### 6.5 Strikethrough
+
+GFM strikethrough wraps text in a matching pair of one or
+two tildes (`~` or `~~`), rendered as `del`. Tilde runs use
+the same flanking rules as `*`, only equal-length runs pair,
+and runs of three or more tildes stay literal. Strikethrough
+never renders `em` or `strong`. Under CommonMark `~` stays
+literal.
+
+### 6.6 Extended autolinks
+
+GFM recognizes bare autolinks in text in addition to angle
+autolinks: `www.` plus a valid domain links to `http://…`,
+`http:`/`https:` URLs link directly, bare emails link via
+`mailto:`, and `mailto:`/`xmpp:` protocol forms link as
+written. They are recognized at the start of a line/block or
+after whitespace or `*`, `_`, `~`, `(`, but not in code
+spans, link destinations/labels, or existing link subtrees.
+Domain and path validation follows GFM 0.29: valid domains
+have at least one period and no underscore in their last two
+segments; paths stop at whitespace or `<`, trim trailing
+`? ! . , : * _ ~` and unmatched `)`, and exclude an
+entity-like `&…;` suffix. Emails use alphanumeric/`._+-`
+local parts, dot-separated alphanumeric/`-_` domains with at
+least one period and no trailing `-`/`_`; trailing `.` is
+excluded. `xmpp:` may include a `/resource` of alphanumeric,
+`@`, and `.` characters; mailto trailing `/` and further
+xmpp slashes stay literal.
 
 ## 7. Incremental parsing internals
 
@@ -405,8 +458,10 @@ extending them.
 ### 7.1 States and line precedence
 
 - `BlockParserState` is the shared base. `CommonMarkState`
-  inherits it unchanged; `GFMState` adds tables and
-  nothing else.
+  inherits it unchanged; `GFMState` adds tables and task
+  list marker recognition. GFM inline parsing enables
+  strikethrough and extended autolinks through the inline
+  options; CommonMark keeps them literal.
 - The state holds a container stack (quotes, lists with
   their items), at most one open leaf (paragraph, code,
   fence, or reference candidate), and defined references.
@@ -417,13 +472,15 @@ extending them.
   lazily or closes and reprocesses, and a fully matched
   remainder opens blocks.
 - GFM precedence per line: an open fence, then an open
-  table row, then the base order, with a pending header
-  candidate decided before classification.
+  table row after container matching, then the base order,
+  with a pending header candidate decided before
+  classification.
 - Classification order for a fresh remainder: quote
   opener, ATX heading, fence opener, setext underline by
   an open paragraph, rule, list item, reference start,
-  indented code, otherwise paragraph text. Table syntax
-  (GFM only) diverts before paragraph text; CommonMark
+  indented code, otherwise paragraph text. A GFM pipe line
+  becomes a held table header candidate (on its own or as
+  the trailing line of an open paragraph); CommonMark
   treats it as paragraph text. Order matters: `- - -`
   is a rule, not a list, because rules are tested first.
 - Sibling items resolve during container matching, so a
@@ -437,6 +494,8 @@ The parser emits structural pieces in document order:
 - Whole leaf blocks (paragraphs, headings, fences, code,
   rules) arrive as single `block` fragments once
   complete, carrying parsed `Block` values, not source.
+  A paragraph block carries its task marker state (§6.4)
+  when GFM detected one.
 - Containers stream: `quoteStart` / `quoteEnd`,
   `listStart` (ordered-ness and start number) /
   `listEnd`, one `itemStart` / `itemEnd` per item.
@@ -446,9 +505,10 @@ The parser emits structural pieces in document order:
   block flips emit with the open item on top.
 - `refDef` announces a reference label (first definition
   wins); blocks rendered before it re-resolve.
-- Tables stream the same way (`tableHead`, `tableRow`,
-  `tableEnd`), but only the GFM state emits those; the
-  CommonMark state never does.
+- Tables stream as parsed fragments: `tableHead` carries
+  header cells plus alignments, each `tableRow` carries
+  parsed cells, and `tableEnd` closes the table. Only the
+  GFM state emits those; the CommonMark state never does.
 
 ### 7.3 Buffering and holdback
 
@@ -472,12 +532,20 @@ The parser emits structural pieces in document order:
   note the blank for looseness, while an item still
   empty strands as abandoned, rejoinable only by a
   sibling marker.
+- Under GFM, a pipe line stays held as paragraph text
+  until the next line proves a table header by matching
+  the delimiter width. A disproved candidate remains in
+  the open paragraph; a proved one commits `tableHead`
+  immediately, body rows commit one at a time as they
+  arrive, and `tbody` appears with the first body row.
+  Blank lines, another block-level start, container close,
+  and flush close the table first.
 - `flush` closes every open context in order — open
   leaf, then open containers innermost out — and
   settles the target. An unclosed fence at flush
   renders as a fence with the content seen so far.
-  Under GFM, a pending header candidate falls back to
-  paragraph text and an open table closes first.
+  Under GFM, a pending header candidate stays paragraph
+  text and an open table closes first.
 
 ### 7.4 Leaf block rules
 
@@ -507,7 +575,9 @@ The parser emits structural pieces in document order:
   that matches no opener continues the open paragraph
   even across unmatched containers (lazy), unless the
   line is blank, indented code, or opens a fence,
-  heading, rule, quote, or list item.
+  heading, rule, quote, or list item. Under GFM, a pipe
+  line stays in the paragraph until a delimiter proves
+  it a table header (§6.3).
 - Reference definitions: `[label]:`, a destination
   (`<...>` or bare), and an optional title on
   following lines with no blank between; the first
@@ -545,6 +615,11 @@ rule → `hr`.
   fresh.
 - An empty item holds no leaf; content at its indent
   still joins it until a blank strands it (§7.3).
+- GFM task markers are recognized when an item's first
+  paragraph opens (§6.4): optional leading spaces and the
+  `[ ]`/`[x]`/`[X]` marker plus following whitespace are
+  handled before line joining, checkbox state rides on
+  the paragraph block, and later paragraphs never qualify.
 - A list is loose when a blank separates two of its
   blocks: sibling items across a blank, or a second
   block after a blank inside one item. Loose items
@@ -571,12 +646,15 @@ literal.
   fold to spaces, and one surrounding space pair strips
   when the content is not all spaces. Unmatched runs
   stay literal.
-- Emphasis: `*`/`**` and `_`/`__` (plus GFM `~~`) by
-  CommonMark flanking: `*` opens left-flanking and
-  closes right-flanking; `_` additionally refuses
-  intra-word openers and closers; odd matches (a
-  both-flanking run with lengths summing to a multiple
-  of 3) never form. Runs resolve inside out;
+- Emphasis: `*`/`**` and `_`/`__` by CommonMark
+  flanking: `*` opens left-flanking and closes
+  right-flanking; `_` additionally refuses intra-word
+  openers and closers; odd matches (a both-flanking run
+  with lengths summing to a multiple of 3) never form.
+  GFM adds `~`/`~~` with the same flanking rules; only
+  equal-length runs pair, produce `del` rather than
+  `em`/`strong`, and runs of 3+ stay literal (§6.5).
+  Runs resolve inside out in separate delimiter classes;
   unmatched markers stay literal.
 - Links: `[text](dest)`, `[text](<dest>)`, and titled
   forms; reference `[text][label]`, collapsed
@@ -585,17 +663,26 @@ literal.
   them. A link whose label is undefined stays literal
   and re-resolves if its definition arrives later
   (§7.3). Destinations allow only `http:`, `https:`,
-  and schemeless paths, queries, and fragments; other
-  schemes keep their children without the anchor
-  (§7.7).
+  `mailto:`, `xmpp:`, and schemeless paths, queries, and
+  fragments; other schemes keep their children without
+  the anchor (§7.7).
 - Images: `![alt](dest)` forms matching links; `alt`
   is the plain label text. The destination allowlist
   matches links; disallowed images keep their alt
   text.
 - Autolinks: `<scheme:...>` (2–32 character scheme)
-  links for `http:` and `https:`; email `<user@host>`
-  forms and anything else in angle brackets stay
-  literal (§7.7).
+  links for `http:`, `https:`, `mailto:`, and `xmpp:`;
+  email `<user@host>` forms link via `mailto:`; other
+  angle-bracket forms stay literal (§7.7).
+- Extended autolinks (GFM): bare `www.` domains, `http:`
+  and `https:` URLs, emails, and `mailto:`/`xmpp:`
+  protocols follow §6.6. Boundary checks run against the
+  source character before the start; URL spans consume
+  paths across emphasis punctuation; email and protocol
+  forms post-process consolidated text nodes while
+  skipping link subtrees. They never form inside code
+  spans, escapes, or link destinations, and CommonMark
+  never recognizes them.
 - Breaks: two trailing spaces or a backslash before a
   line ending emits `br`; other line endings emit a
   soft break (newline). Headings strip trailing
@@ -611,19 +698,18 @@ to replace:
   shapes in any position stay literal text, so HTML
   blocks and inline tags never form and tag content
   stays parsable. Entities still decode in text. The
-  spec conformance suite pins the 72 affected examples
-  (§12); they leave the pin list as support lands with
-  the integrated sanitizer (§13).
-- Link destinations allow only `http:`, `https:`, and
-  schemeless paths, queries, and fragments; `mailto:`
-  and other schemes stay literal (§7.6). The suite
-  pins the 7 affected examples (§12); more schemes
-  come with the integrated sanitizer (§13).
-- Under GFM, a pipe line after paragraph text commits
-  the paragraph first, so a delimiter-less pipe line
-  splits rather than joins the paragraph (CommonMark
-  joins them correctly).
-- No task lists, bare-URL autolinking, or footnotes.
+  conformance suites pin the affected examples —
+  including the GFM disallowed-tag filter (§12); they
+  leave the pin lists as support lands with the
+  integrated sanitizer (§13).
+- Link destinations allow only `http:`, `https:`,
+  `mailto:`, `xmpp:`, and schemeless paths, queries, and
+  fragments; other schemes stay literal (§7.6). The
+  suites pin the remaining exotic-scheme examples
+  (§12); more schemes come with the integrated sanitizer
+  (§13).
+- Footnoting is not implemented: footnotes are a GitHub
+  extension outside GFM 0.29 and stay literal text.
 - Link and image targets are unsanitized (§4.7).
 
 ## 8. DOM targets
@@ -785,12 +871,23 @@ Further rules:
 - Parser changes MUST preserve the holdback property
   (§7.3): open blocks never commit before more input
   or `flush`, while complete atomic blocks commit on
-  arrival. Assert it with mid-stream HTML reads, not
-  just final output.
+  arrival. GFM table headers hold until a delimiter
+  proves them, task checkboxes and `tbody` appear only
+  when their content arrives, and rows commit one at a
+  time. Assert it with mid-stream HTML reads, not just
+  final output.
 - CommonMark conformance: `tests/spec-conformance`
   runs the 652 spec examples under whole, per-line,
-  and split writes. Raw-HTML deviations stay pinned
-  (§7.7); the suite fails if a pin starts matching.
+  and split writes. Raw-HTML and non-allowlisted-scheme
+  deviations stay pinned (§7.7); the suite fails if a
+  pin starts matching.
+- GFM conformance: `tests/gfm-conformance` runs the 677
+  GFM 0.29 spec examples under the same three chunkings.
+  Raw HTML, disallowed-tag filter, and non-allowlisted
+  scheme examples stay pinned (§7.7); pre-extension
+  autolink examples stay pinned as overrides because
+  GFM's autolink extension changes them. The suite fails
+  if a pin starts matching.
 - No test may depend on post-throw output shape, only
   on the wedge (§5.4).
 
@@ -830,9 +927,8 @@ Open — needs design plus pilots before finalizing:
 - Integrated sanitizer: helper-first, then wired
   into the built-ins (§4.7), covering raw HTML
   passthrough and further link schemes (§7.7).
-- Full GFM coverage, closing the remaining §7.7
-  gaps in sliceable pieces. CommonMark coverage has
-  landed; raw HTML stays a gap.
+- Footnotes (a GitHub extension outside GFM 0.29):
+  syntax and rendering undecided.
 
 Roadmap tracking lives in README; this section
 records the API-relevant state, not the schedule.

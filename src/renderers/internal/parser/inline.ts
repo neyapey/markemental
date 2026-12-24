@@ -10,6 +10,12 @@ import {
   normalizeLabel,
   prevCodePoint,
 } from "./text";
+import {
+  findExtendedUrlStart,
+  hasExtendedAutolinkHint,
+  matchExtendedUrlAutolink,
+  splitEmailAutolinks,
+} from "./autolinks";
 
 /**
  * Parsed inline content: text, code, emphasis, links, images, breaks.
@@ -50,7 +56,7 @@ export interface InlineReference {
  * @internal
  */
 export interface InlineOptions {
-  /** Enable GFM-only inlines (strikethrough). */
+  /** Enable GFM-only inlines (strikethrough and extended autolinks). */
   gfm: boolean;
   /** Honor hard breaks (two spaces, backslash-newline). Headings pass false. */
   hardBreaks: boolean;
@@ -100,11 +106,16 @@ const SPECIAL_GFM_RE = /[\\`*_\[\]<&\n!~]/;
 const SPECIAL_CM_GLOBAL_RE = new RegExp(SPECIAL_CM_RE.source, "g");
 const SPECIAL_GFM_GLOBAL_RE = new RegExp(SPECIAL_GFM_RE.source, "g");
 
-function nextInlineSpecial(src: string, from: number, gfm: boolean): number {
+function nextInlineSpecial(src: string, from: number, gfm: boolean, allowAutolinks: boolean): number {
   const re = gfm ? SPECIAL_GFM_GLOBAL_RE : SPECIAL_CM_GLOBAL_RE;
   re.lastIndex = from;
   const match = re.exec(src);
-  return match === null ? src.length : match.index;
+  let next = match === null ? src.length : match.index;
+  if (gfm && allowAutolinks) {
+    const auto = findExtendedUrlStart(src, from);
+    if (auto !== -1 && auto < next) next = auto;
+  }
+  return next;
 }
 
 interface InlineTail {
@@ -144,6 +155,53 @@ export function decodeEscapesAndEntities(raw: string): string {
     i++;
   }
   return out;
+}
+
+/** Merge adjacent text nodes: split runs serialize identically. */
+function consolidateText(nodes: InlineNode[]): void {
+  let i = 0;
+  while (i < nodes.length) {
+    const node = nodes[i] as InlineNode;
+    if (node.kind === "text") {
+      const next = nodes[i + 1];
+      if (next !== undefined && next.kind === "text") {
+        node.text += next.text;
+        nodes.splice(i + 1, 1);
+        continue;
+      }
+    } else if (node.kind === "em" || node.kind === "strong" || node.kind === "del") {
+      consolidateText(node.children);
+    }
+    i++;
+  }
+}
+
+function applyEmailAutolinks(nodes: InlineNode[]): void {
+  let i = 0;
+  while (i < nodes.length) {
+    const node = nodes[i] as InlineNode;
+    if (node.kind === "text") {
+      const segments = splitEmailAutolinks(node.text);
+      if (segments !== null) {
+        const replacement: InlineNode[] = segments.map((segment) =>
+          segment.kind === "text"
+            ? { kind: "text", text: segment.text }
+            : {
+                kind: "link",
+                dest: segment.dest,
+                title: null,
+                children: [{ kind: "text", text: segment.label }],
+              },
+        );
+        nodes.splice(i, 1, ...replacement);
+        i += replacement.length;
+        continue;
+      }
+    } else if (node.kind === "em" || node.kind === "strong" || node.kind === "del") {
+      applyEmailAutolinks(node.children);
+    }
+    i++;
+  }
 }
 
 /** Render nodes to plain text for image alt attributes. */
@@ -203,6 +261,10 @@ class InlineParser {
     }
     this.#brackets.length = 0;
     processEmphasis(this.#out, this.#delims);
+    if (this.#options.gfm) {
+      consolidateText(this.#out);
+      applyEmailAutolinks(this.#out);
+    }
     return {
       nodes: this.#out,
       unresolved: this.#unresolved === null ? EMPTY_UNRESOLVED : [...this.#unresolved],
@@ -212,6 +274,23 @@ class InlineParser {
   #step(i: number): number {
     const src = this.#src;
     const code = src.charCodeAt(i);
+    if (
+      this.#options.gfm &&
+      this.#brackets.length === 0 &&
+      (code === 119 || code === 72 || code === 104)
+    ) {
+      const auto = matchExtendedUrlAutolink(src, i);
+      if (auto !== null) {
+        this.#out.push({
+          kind: "link",
+          dest: auto.dest,
+          title: null,
+          children: [{ kind: "text", text: auto.label }],
+        });
+        this.#sealed = false;
+        return auto.end;
+      }
+    }
     if (code === 92) return this.#backslash(i);
     if (code === 96) return this.#codeSpan(i);
     if (code === 42 || code === 95) return this.#emphasisRun(i);
@@ -222,7 +301,7 @@ class InlineParser {
     if (code === 38) return this.#entity(i);
     if (code === 10) return this.#newline(i);
     if (code === 33) return this.#bang(i);
-    const end = nextInlineSpecial(src, i + 1, this.#options.gfm);
+    const end = nextInlineSpecial(src, i + 1, this.#options.gfm, this.#brackets.length === 0);
     this.#pushText(src.slice(i, end));
     return end;
   }
@@ -321,8 +400,13 @@ class InlineParser {
       canOpen = leftFlanking && (!rightFlanking || beforePunct);
       canClose = rightFlanking && (!leftFlanking || afterPunct);
     } else if (char === "~") {
-      canOpen = true;
-      canClose = true;
+      if (run !== 1 && run !== 2) {
+        this.#out.push({ kind: "text", text: char.repeat(run) });
+        this.#sealed = true;
+        return i + run;
+      }
+      canOpen = leftFlanking;
+      canClose = rightFlanking;
     } else {
       canOpen = leftFlanking;
       canClose = rightFlanking;
@@ -838,13 +922,16 @@ export function processEmphasis(nodes: InlineNode[], runs: Delimiter[]): void {
         openerIdx--;
         continue;
       }
+      if (closer.char === "~" && opener.origLength !== closer.origLength) {
+        openerIdx--;
+        continue;
+      }
       odd =
+        closer.char !== "~" &&
         (closer.canOpen || opener.canClose) &&
         closer.origLength % 3 !== 0 &&
         (opener.origLength + closer.origLength) % 3 === 0;
-      // Strikethrough only ever consumes pairs; lone `~` runs never match.
-      const pairOk = closer.char !== "~" || (opener.length >= 2 && closer.length >= 2);
-      if (!odd && pairOk) break;
+      if (!odd) break;
       openerIdx--;
     }
     if (openerIdx < 0 || runs[openerIdx] === bottom) {
@@ -854,8 +941,14 @@ export function processEmphasis(nodes: InlineNode[], runs: Delimiter[]): void {
       continue;
     }
     const opener = runs[openerIdx] as Delimiter;
-    const use = opener.length >= 2 && closer.length >= 2 ? 2 : 1;
-    const tag: "em" | "strong" | "del" = use === 2 ? (closer.char === "~" ? "del" : "strong") : "em";
+    const use =
+      closer.char === "~"
+        ? opener.length
+        : opener.length >= 2 && closer.length >= 2
+          ? 2
+          : 1;
+    const tag: "em" | "strong" | "del" =
+      closer.char === "~" ? "del" : use === 2 ? "strong" : "em";
     const at = nodes.indexOf(opener.node);
     const to = nodes.indexOf(closer.node);
     opener.length -= use;
@@ -904,7 +997,7 @@ export function parseInlineLines(lines: string[], options: InlineOptions): Inlin
   if (len === 1) {
     const source = stripTrailingSpacesTabs(lines[0] as string);
     if (source === "") return { nodes: EMPTY_NODES, unresolved: EMPTY_UNRESOLVED };
-    if (!special.test(source)) {
+    if (!special.test(source) && !(options.gfm && hasExtendedAutolinkHint(source))) {
       return { nodes: EMPTY_NODES, unresolved: EMPTY_UNRESOLVED, plain: source };
     }
     return new InlineParser(source, options).parse();
@@ -922,7 +1015,7 @@ export function parseInlineLines(lines: string[], options: InlineOptions): Inlin
     if (plain && special.test(line)) plain = false;
     source += line;
   }
-  if (plain && source !== "") {
+  if (plain && source !== "" && !(options.gfm && hasExtendedAutolinkHint(source))) {
     return { nodes: EMPTY_NODES, unresolved: EMPTY_UNRESOLVED, plain: source };
   }
   return new InlineParser(source, options).parse();

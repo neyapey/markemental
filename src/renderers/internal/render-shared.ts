@@ -8,7 +8,6 @@ import {
   type InlineOptions,
   type InlineReference,
 } from "./parser/inline";
-import { parseTableAlignment, splitTableRow } from "./parser-state";
 
 interface QuoteFrame {
   kind: "quote";
@@ -37,6 +36,8 @@ type Frame = QuoteFrame | ListFrame | ItemFrame;
 interface RetainedBlock {
   id: NodeId;
   tag: string;
+  attrs?: Record<string, string>;
+  task?: { checked: boolean };
   lines: string[];
   heading: boolean;
   unresolved: Set<string>;
@@ -50,9 +51,16 @@ interface RetainedItem {
 }
 
 interface OpenTable {
-  body: NodeId;
+  table: NodeId;
+  body: NodeId | null;
   aligns: Array<"left" | "center" | "right" | null>;
   width: number;
+}
+
+function taskCheckboxAttrs(checked: boolean): Record<string, string> {
+  return checked
+    ? { checked: "", disabled: "", type: "checkbox" }
+    : { disabled: "", type: "checkbox" };
 }
 
 /**
@@ -242,10 +250,10 @@ export class FragmentApplier {
         this.#resolveForwardRefs(fragment.label);
         break;
       case "tableHead":
-        this.#applyTableHead(fragment.headLine, fragment.delimLine);
+        this.#applyTableHead(fragment.header, fragment.aligns);
         break;
       case "tableRow":
-        this.#applyTableRow(fragment.line);
+        this.#applyTableRow(fragment.cells);
         break;
       case "tableEnd":
         this.#table = null;
@@ -331,24 +339,33 @@ export class FragmentApplier {
     const tag = heading ? `h${block.level ?? 1}` : "p";
     const inlineOptions = heading ? this.#inlineNoBreaks : this.#inlineBreaks;
     const parsed = parseInlineLines(block.lines, inlineOptions);
-    if (parsed.plain !== undefined) {
-      if (bare) this.#target.appendText(parent as NodeId, parsed.plain);
-      else this.#target.append(parent, tag, parsed.plain);
-      return;
-    }
-    const only = parsed.nodes.length === 1 ? parsed.nodes[0] : undefined;
-    if (
-      parsed.unresolved.length === 0 &&
-      only !== undefined &&
-      only.kind === "text" &&
-      only.text !== ""
-    ) {
-      if (bare) this.#target.appendText(parent as NodeId, only.text);
-      else this.#target.append(parent, tag, only.text);
-      return;
+    if (block.task === undefined) {
+      if (parsed.plain !== undefined) {
+        if (bare) this.#target.appendText(parent as NodeId, parsed.plain);
+        else this.#target.append(parent, tag, parsed.plain);
+        return;
+      }
+      const only = parsed.nodes.length === 1 ? parsed.nodes[0] : undefined;
+      if (
+        parsed.unresolved.length === 0 &&
+        only !== undefined &&
+        only.kind === "text" &&
+        only.text !== ""
+      ) {
+        if (bare) this.#target.appendText(parent as NodeId, only.text);
+        else this.#target.append(parent, tag, only.text);
+        return;
+      }
     }
     const id = bare ? (parent as NodeId) : this.#target.appendEmpty(parent, tag);
-    emitInlineNodes(this.#target, id, parsed.nodes);
+    if (block.task !== undefined) {
+      this.#target.appendEmpty(id, "input", taskCheckboxAttrs(block.task.checked));
+    }
+    if (parsed.plain !== undefined) {
+      this.#target.appendText(id, parsed.plain);
+    } else {
+      emitInlineNodes(this.#target, id, parsed.nodes);
+    }
     if (parsed.unresolved.length === 0) return;
     if (bare) {
       for (let at = this.#journalFloor; at < this.#stack.length; at++) {
@@ -364,6 +381,7 @@ export class FragmentApplier {
     this.#retainedBlocks.push({
       id,
       tag,
+      task: block.task,
       lines: block.lines,
       heading,
       unresolved: new Set(parsed.unresolved),
@@ -467,7 +485,10 @@ export class FragmentApplier {
       const block = unit.block;
       if (block.discarded || !block.unresolved.has(label)) continue;
       this.#discardSubtree(block.id);
-      block.id = this.#target.replaceWithEmpty(block.id, block.tag);
+      block.id = this.#target.replaceWithEmpty(block.id, block.tag, block.attrs);
+      if (block.task !== undefined) {
+        this.#target.appendEmpty(block.id, "input", taskCheckboxAttrs(block.task.checked));
+      }
       const parsed = parseInlineLines(block.lines, block.heading ? this.#inlineNoBreaks : this.#inlineBreaks);
       if (parsed.plain !== undefined) {
         this.#target.appendText(block.id, parsed.plain);
@@ -486,38 +507,38 @@ export class FragmentApplier {
     );
   }
 
-  #applyTableHead(headLine: string, delimLine: string): void {
-    const header = splitTableRow(headLine);
-    const aligns = splitTableRow(delimLine).map(parseTableAlignment);
+  #applyTableHead(header: string[], aligns: Array<"left" | "center" | "right" | null>): void {
     const table = this.#target.appendEmpty(this.#parent(), "table");
     const head = this.#target.appendEmpty(table, "thead");
     const headRow = this.#target.appendEmpty(head, "tr");
     for (let col = 0; col < header.length; col++) {
       const align = aligns[col] ?? null;
-      const cell = this.#target.appendEmpty(headRow, "th", align === null ? undefined : { align });
-      this.#fillCell(cell, "th", header[col] ?? "");
+      const attrs = align === null ? undefined : { align };
+      const cell = this.#target.appendEmpty(headRow, "th", attrs);
+      this.#fillCell(cell, "th", header[col] ?? "", attrs);
     }
-    const body = this.#target.appendEmpty(table, "tbody");
-    this.#table = { body, aligns, width: header.length };
+    this.#table = { table, body: null, aligns, width: header.length };
   }
 
-  #applyTableRow(line: string): void {
+  #applyTableRow(cells: string[]): void {
     const table = this.#table;
     if (table === null) return;
-    const cells = splitTableRow(line);
+    table.body ??= this.#target.appendEmpty(table.table, "tbody");
     const row = this.#target.appendEmpty(table.body, "tr");
     for (let col = 0; col < table.width; col++) {
       const align = table.aligns[col] ?? null;
-      const cell = this.#target.appendEmpty(row, "td", align === null ? undefined : { align });
-      this.#fillCell(cell, "td", cells[col] ?? "");
-    }
-    for (let col = table.width; col < cells.length; col++) {
-      const cell = this.#target.appendEmpty(row, "td");
-      this.#fillCell(cell, "td", cells[col] as string);
+      const attrs = align === null ? undefined : { align };
+      const cell = this.#target.appendEmpty(row, "td", attrs);
+      this.#fillCell(cell, "td", cells[col] ?? "", attrs);
     }
   }
 
-  #fillCell(id: NodeId, tag: string, text: string): void {
+  #fillCell(
+    id: NodeId,
+    tag: string,
+    text: string,
+    attrs?: Record<string, string>,
+  ): void {
     const parsed = parseInlineLines([text], this.#inlineBreaks);
     if (parsed.plain !== undefined) {
       this.#target.appendText(id, parsed.plain);
@@ -528,6 +549,7 @@ export class FragmentApplier {
     this.#retainedBlocks.push({
       id,
       tag,
+      attrs,
       lines: [text],
       heading: false,
       unresolved: new Set(parsed.unresolved),

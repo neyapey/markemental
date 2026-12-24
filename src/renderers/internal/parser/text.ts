@@ -274,9 +274,10 @@ export function cleanUrl(url: string): string {
 }
 
 /**
- * Whether a cleaned destination may link: `http:` and `https:` schemes,
- * or schemeless paths, queries, and fragments. Anything else stays
- * literal text until the sanitizer supports it (SPEC.md §7.7).
+ * Whether a cleaned destination may link: `http:`, `https:`, `mailto:`,
+ * and `xmpp:` schemes, or schemeless paths, queries, and fragments.
+ * Anything else stays literal text until the sanitizer supports it
+ * (SPEC.md §7.7).
  *
  * @remarks
  * Runs on the `cleanUrl` output — the exact `href`/`src` value — so
@@ -293,24 +294,13 @@ export function isAllowedUrl(url: string): boolean {
   while (i < len) {
     const cp = url.charCodeAt(i);
     if (cp === 0x3a) {
-      if (i === 4) {
-        return (
-          (url.charCodeAt(0) | 32) === 0x68 &&
-          (url.charCodeAt(1) | 32) === 0x74 &&
-          (url.charCodeAt(2) | 32) === 0x74 &&
-          (url.charCodeAt(3) | 32) === 0x70
-        );
-      }
-      if (i === 5) {
-        return (
-          (url.charCodeAt(0) | 32) === 0x68 &&
-          (url.charCodeAt(1) | 32) === 0x74 &&
-          (url.charCodeAt(2) | 32) === 0x74 &&
-          (url.charCodeAt(3) | 32) === 0x70 &&
-          (url.charCodeAt(4) | 32) === 0x73
-        );
-      }
-      return false;
+      const scheme = url.slice(0, i).toLowerCase();
+      return (
+        scheme === "http" ||
+        scheme === "https" ||
+        scheme === "mailto" ||
+        scheme === "xmpp"
+      );
     }
     if (!isAsciiAlnumCp(cp) && cp !== 0x2b && cp !== 0x2e && cp !== 0x2d) return true;
     i++;

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- GFM task list items: a list item's first paragraph starting with `[ ]`, `[x]`, or `[X]` (plus whitespace) renders a disabled checkbox in that paragraph, tight or loose, including nested lists and forward-reference corrections.
+- GFM extended autolinks: bare `www.` domains, `http:`/`https:` URLs, email addresses, and `mailto:`/`xmpp:` protocols now link under the GFM autolink boundary and path-validation rules.
+- GFM spec conformance suite: all 677 GFM 0.29 examples run under whole, per-line, and split writes, with raw HTML, disallowed-tag filter, and non-allowlisted schemes pinned as known deviations; pre-extension autolink examples stay pinned as overrides.
+
+### Changed
+
+- **BREAKING:** GFM tables now match GFM 0.29: header and delimiter rows must have the same cell count, escaped pipes stay in cells and decode to `|`, excess body cells are ignored, and `tbody` is emitted only when body rows exist. Tables work inside containers, and a pipe line after paragraph text stays paragraph text unless a delimiter commits the table.
+- **BREAKING:** GFM strikethrough now accepts one or two tildes as `<del>`; runs of three or more tildes stay literal, and the grammar is resolved with emphasis-style flanking and equal-length pairing.
+- **BREAKING:** `mailto:` and `xmpp:` are now allowed link destinations, including for angle and extended autolinks; other non-allowlisted schemes still stay literal.
+
 ## [0.7.1] - 2026-12-20
 
 ### Changed

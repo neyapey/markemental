@@ -28,7 +28,7 @@ import {
 } from "./parser/inline";
 import { normalizeLabel } from "./parser/text";
 import type { Block } from "./block";
-import type { ParseFragment } from "./fragments";
+import type { ParseFragment, TableAlignment } from "./fragments";
 
 interface QuoteFrame {
   kind: "quote";
@@ -69,10 +69,24 @@ const LIST_END: ParseFragment = { kind: "listEnd" };
 const TABLE_END: ParseFragment = { kind: "tableEnd" };
 
 type Leaf =
-  | { kind: "para"; lines: string[] }
+  | { kind: "para"; lines: string[]; task?: { checked: boolean; rest?: string } }
   | { kind: "fence"; marker: string; length: number; indent: number; info: string; content: string[] }
   | { kind: "code"; lines: string[]; heldLines: string[] }
   | { kind: "def"; lines: string[] };
+
+function paragraphBlock(leaf: Extract<Leaf, { kind: "para" }>): Block {
+  const task = leaf.task;
+  if (task?.rest === undefined) {
+    return {
+      kind: "paragraph",
+      lines: leaf.lines,
+      task: task === undefined ? undefined : { checked: task.checked },
+    };
+  }
+  const lines = leaf.lines.slice();
+  lines[0] = task.rest;
+  return { kind: "paragraph", lines, task: { checked: task.checked } };
+}
 
 /**
  * Shared incremental line-driven parser for block structure.
@@ -609,7 +623,7 @@ export class BlockParserState {
     this._leaf = null;
     if (leaf === null) return;
     if (leaf.kind === "para") {
-      this._emitBlock({ kind: "paragraph", lines: leaf.lines });
+      this._emitBlock(paragraphBlock(leaf));
     } else if (leaf.kind === "code") {
       this._emitBlock({ kind: "code", lines: leaf.lines });
     } else if (leaf.kind === "fence") {
@@ -638,7 +652,7 @@ export class BlockParserState {
     if (this._leaf?.kind === "para") {
       const leaf = this._leaf;
       this._leaf = null;
-      this._emitBlock({ kind: "paragraph", lines: leaf.lines });
+      this._emitBlock(paragraphBlock(leaf));
     }
   }
 
@@ -1024,91 +1038,241 @@ function titleBroken(text: string, i: number): boolean {
  */
 export class CommonMarkState extends BlockParserState {}
 
+interface TableCandidate {
+  index: number;
+  cells: string[];
+}
+
+interface OpenTable {
+  width: number;
+  aligns: TableAlignment[];
+}
+
 /**
  * Incremental line-driven parser for GFM structure.
  *
  * @remarks
- * Extends {@link BlockParserState} with tables and nothing else: a table
- * commits at the delimiter row and streams one fragment per row. All leaf
+ * Extends {@link BlockParserState} with GFM tables and task list markers.
+ * Tables commit at the delimiter row and stream one fragment per row; task
+ * markers become checkbox state on a list item's first paragraph. All leaf
  * and list parsing is inherited unchanged.
  *
  * @internal
  */
 export class GFMState extends BlockParserState {
-  #tableOpen = false;
-  #candidate: string | null = null;
+  #candidate: TableCandidate | null = null;
+  #table: OpenTable | null = null;
 
   /**
-   * Feed one source line; completed fragments emit to the handler.
+   * Append paragraph text, recognizing a task list marker on the first
+   * paragraph of a list item.
    *
-   * @param line - Next source line, without its line break.
+   * @param text - Content text for the line.
    */
-  override addLine(line: string): void {
-    if (!isBlankLine(line) && this.#tableOpen && line.includes("|")) {
-      this._emit({ kind: "tableRow", line });
-      return;
-    }
-    if (this.#tableOpen) {
-      this._emit(TABLE_END);
-      this.#tableOpen = false;
-    }
-    if (this.#candidate !== null) {
-      if (!isBlankLine(line) && isTableDelimiter(line)) {
-        this._emit({ kind: "tableHead", headLine: this.#candidate, delimLine: line });
-        this.#candidate = null;
-        this.#tableOpen = true;
-        return;
+  protected override _paraText(text: string): void {
+    if (this._leaf?.kind !== "para") {
+      const top = this._frames[this._frames.length - 1];
+      if (top !== undefined && top.kind === "item" && top.blocks === 0) {
+        const marker = parseTaskMarker(text);
+        if (marker !== null) {
+          super._paraText(text);
+          this.#markTask(marker);
+          return;
+        }
       }
-      this._paraText(this.#candidate);
-      this.#candidate = null;
     }
-    super.addLine(line);
+    super._paraText(text);
   }
 
   /**
-   * Close every open context and emit the trailing remainder.
+   * Close the open leaf, dropping any unconfirmed table candidate and
+   * closing an open table first.
    */
-  override flush(): void {
-    if (this.#candidate !== null) {
-      this._paraText(this.#candidate);
-      this.#candidate = null;
-    }
-    if (this.#tableOpen) {
-      this._emit(TABLE_END);
-      this.#tableOpen = false;
-    }
-    super.flush();
+  protected override _finalizeLeaf(): void {
+    this.#candidate = null;
+    this.#closeTable();
+    super._finalizeLeaf();
   }
 
   /**
-   * Start a table header candidate on top-level pipe lines without
-   * paragraph context... (paragraphs commit first, per the specified gap).
+   * Classify a remainder: an open table row or interruption first, then a
+   * pending header candidate's delimiter check, then base block starts.
    *
    * @param line - Next source line.
    * @param s - Scan at the remainder.
-   * @returns True when the line starts a candidate.
+   * @returns True when the remainder added visible content.
+   */
+  protected override _blockStarts(line: string, s: ScanState): boolean {
+    if (this.#table !== null) {
+      const probe = cloneScan(s);
+      const indent = consumeIndentRun(line, probe);
+      if (probe.offset >= line.length || startsBlockRemainder(line, probe, indent)) {
+        this.#closeTable();
+      } else {
+        const cells = splitTableRow(restText(line, probe));
+        if (cells.length === 0) {
+          this.#closeTable();
+        } else {
+          this._emit({ kind: "tableRow", cells });
+          return true;
+        }
+      }
+    }
+    if (this.#candidate !== null) {
+      const candidate = this.#candidate;
+      const leaf = this._leaf;
+      if (leaf?.kind === "para" && candidate.index === leaf.lines.length - 1) {
+        const probe = cloneScan(s);
+        const indent = consumeIndentRun(line, probe);
+        if (indent <= 3 && probe.offset < line.length) {
+          const rest = restText(line, probe);
+          const delimCells = splitTableRow(rest);
+          if (
+            delimCells.length === candidate.cells.length &&
+            isDelimiterCells(delimCells)
+          ) {
+            this.#candidate = null;
+            const aligns = delimCells.map(parseTableAlignment);
+            const header = candidate.cells;
+            leaf.lines.pop();
+            this._leaf = null;
+            if (leaf.lines.length > 0) {
+              this._emitBlock(paragraphBlock(leaf));
+              this._openInItem();
+            }
+            this._emit({ kind: "tableHead", header, aligns });
+            this.#table = { width: header.length, aligns };
+            return true;
+          }
+        }
+      }
+      this.#candidate = null;
+    }
+    return super._blockStarts(line, s);
+  }
+
+  /**
+   * Start a table header candidate on a pipe line, holding it as paragraph
+   * text until the next line proves it a table.
+   *
+   * @param line - Next source line.
+   * @param s - Scan at the remainder.
+   * @returns True when the line is held as a candidate.
    */
   protected override _tryTableStart(line: string, s: ScanState): boolean {
-    void s;
-    if (this._frames.length > 0 || !line.includes("|")) return false;
-    if (this._leaf?.kind === "para") {
-      const leaf = this._leaf;
-      this._leaf = null;
-      this._emitBlock({ kind: "paragraph", lines: leaf.lines });
-    }
-    this.#candidate = line;
+    if (this._leaf !== null && this._leaf.kind !== "para") return false;
+    const probe = cloneScan(s);
+    consumeIndentRun(line, probe);
+    if (probe.offset >= line.length) return false;
+    const remainder = restText(line, probe);
+    if (!hasUnescapedPipe(remainder)) return false;
+    const cells = splitTableRow(remainder);
+    if (cells.length === 0) return false;
+    this._paraText(remainder);
+    const leaf = this._leaf as Extract<Leaf, { kind: "para" }>;
+    this.#candidate = { index: leaf.lines.length - 1, cells };
     return true;
+  }
+
+  #closeTable(): void {
+    if (this.#table === null) return;
+    this.#table = null;
+    this._emit(TABLE_END);
+  }
+
+  #markTask(marker: { checked: boolean; rest: string }): void {
+    const leaf = this._leaf;
+    if (leaf !== null && leaf.kind === "para") {
+      leaf.task = { checked: marker.checked, rest: marker.rest };
+    }
   }
 }
 
 /**
- * Whether a line is a table delimiter row.
+ * Parse a GFM task list marker at a paragraph line's start.
  *
- * @param line - Source line to test.
- * @returns True for `|---|...` style rows.
+ * @param text - Paragraph line content.
+ * @returns Checkbox state and remaining text, or null when not a marker.
  */
-export function isTableDelimiter(line: string): boolean {
-  const cells = splitTableRow(line);
+function parseTaskMarker(text: string): { checked: boolean; rest: string } | null {
+  const len = text.length;
+  let i = 0;
+  while (i < len && isTableSpace(text.charCodeAt(i))) i++;
+  if (i + 2 >= len || text.charCodeAt(i) !== 91 || text.charCodeAt(i + 2) !== 93) {
+    return null;
+  }
+  const state = text.charCodeAt(i + 1);
+  let checked: boolean;
+  if (state === 120 || state === 88) checked = true;
+  else if (isTableSpace(state)) checked = false;
+  else return null;
+  const after = i + 3;
+  if (after >= len || !isTableSpace(text.charCodeAt(after))) return null;
+  return { checked, rest: text.slice(after) };
+}
+
+/**
+ * Whether a remainder at a probe starts a block-level construct: quote,
+ * heading, fence, rule, list item, reference definition, or indented code.
+ *
+ * @param line - Source line.
+ * @param probe - Scan after container prefixes and shape indentation.
+ * @param indent - Indentation columns consumed into `probe`.
+ * @returns True when the remainder starts a block.
+ */
+function startsBlockRemainder(line: string, probe: ScanState, indent: number): boolean {
+  if (probe.offset >= line.length) return false;
+  if (indent >= 4) return true;
+  const offset = probe.offset;
+  const code = line.charCodeAt(offset);
+  if (code === 62) {
+    const quote = cloneScan(probe);
+    if (consumeQuoteMarkerAt(line, quote)) return true;
+  } else if (code === 35) {
+    if (matchHeadingAt(line, offset) !== null) return true;
+  } else if (code === 96 || code === 126) {
+    if (matchFenceOpenAt(line, offset, indent) !== null) return true;
+  } else if (code === 45) {
+    if (isRuleLineAt(line, offset)) return true;
+    if (matchListMarkerAt(line, probe, indent) !== null) return true;
+  } else if (code === 42) {
+    if (isRuleLineAt(line, offset)) return true;
+    if (matchListMarkerAt(line, probe, indent) !== null) return true;
+  } else if (code === 43 || (code >= 48 && code <= 57)) {
+    if (matchListMarkerAt(line, probe, indent) !== null) return true;
+  } else if (code === 95) {
+    if (isRuleLineAt(line, offset)) return true;
+  } else if (code === 91) {
+    if (matchRefdefStartAt(line, offset) !== null) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether a line holds at least one unescaped pipe.
+ *
+ * @param line - Source line to scan.
+ * @returns True when a pipe separator is present.
+ */
+function hasUnescapedPipe(line: string): boolean {
+  let slashes = 0;
+  for (let i = 0; i < line.length; i++) {
+    const code = line.charCodeAt(i);
+    if (code === 92) {
+      slashes++;
+      continue;
+    }
+    if (code === 124 && slashes % 2 === 0) return true;
+    slashes = 0;
+  }
+  return false;
+}
+
+function isTableSpace(cp: number): boolean {
+  return cp === 32 || cp === 9 || cp === 11 || cp === 12;
+}
+
+function isDelimiterCells(cells: string[]): boolean {
   if (cells.length === 0) return false;
   for (const cell of cells) {
     if (!isDelimCell(cell)) return false;
@@ -1119,8 +1283,8 @@ export function isTableDelimiter(line: string): boolean {
 function isDelimCell(cell: string): boolean {
   let start = 0;
   let end = cell.length;
-  while (start < end && (cell[start] === " " || cell[start] === "\t")) start++;
-  while (end > start && (cell[end - 1] === " " || cell[end - 1] === "\t")) end--;
+  while (start < end && isTableSpace(cell.charCodeAt(start))) start++;
+  while (end > start && isTableSpace(cell.charCodeAt(end - 1))) end--;
   if (cell[start] === ":") start++;
   if (cell[end - 1] === ":") end--;
   if (end - start < 1) return false;
@@ -1131,30 +1295,71 @@ function isDelimCell(cell: string): boolean {
 }
 
 /**
- * Split a table row line into trimmed cells.
+ * Split a table row line into trimmed cells, honoring escaped pipes.
  *
  * @param line - Raw row line, with or without outer pipes.
  * @returns Cells in order.
  */
 export function splitTableRow(line: string): string[] {
-  let text = stripEdgeSpaces(line);
-  if (text.startsWith("|")) text = text.slice(1);
-  if (text.endsWith("|")) text = text.slice(0, -1);
-  return text.split("|").map(stripEdgeSpaces);
+  const text = stripEdgeSpaces(line);
+  if (text === "") return [];
+  let start = 0;
+  let end = text.length;
+  if (text.charCodeAt(0) === 124) {
+    start = 1;
+    if (start === end) return [];
+  }
+  if (
+    end > start &&
+    text.charCodeAt(end - 1) === 124 &&
+    !isEscapedAt(text, end - 1)
+  ) {
+    end--;
+  }
+  const cells: string[] = [];
+  let cell = "";
+  let i = start;
+  while (i < end) {
+    const ch = text.charCodeAt(i);
+    if (ch === 92 && i + 1 < end) {
+      const next = text.charCodeAt(i + 1);
+      if (next === 124) {
+        cell += "|";
+        i += 2;
+        continue;
+      }
+      if (next === 92) {
+        cell += "\\\\";
+        i += 2;
+        continue;
+      }
+    }
+    if (ch === 124) {
+      cells.push(stripEdgeSpaces(cell));
+      cell = "";
+      i++;
+      continue;
+    }
+    cell += text[i] as string;
+    i++;
+  }
+  cells.push(stripEdgeSpaces(cell));
+  return cells;
+}
+
+function isEscapedAt(text: string, index: number): boolean {
+  let slashes = 0;
+  for (let i = index - 1; i >= 0 && text.charCodeAt(i) === 92; i--) slashes++;
+  return slashes % 2 === 1;
 }
 
 function stripEdgeSpaces(text: string): string {
   let start = 0;
   let end = text.length;
-  while (start < end && (text[start] === " " || text[start] === "\t")) start++;
-  while (end > start && (text[end - 1] === " " || text[end - 1] === "\t")) end--;
+  while (start < end && isTableSpace(text.charCodeAt(start))) start++;
+  while (end > start && isTableSpace(text.charCodeAt(end - 1))) end--;
   return text.slice(start, end);
 }
-
-/**
- * Horizontal alignment parsed from a table delimiter cell.
- */
-export type TableAlignment = "left" | "center" | "right" | null;
 
 /**
  * Parse column alignment from a delimiter cell.

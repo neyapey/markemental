@@ -13,7 +13,7 @@ Incremental markdown renderer for streamed content. Write markdown chunks as the
 
 - Streaming input: `write()` chunks as they arrive, `close()` the rest — or `pipeTo` a markdown text stream straight in.
 - Incremental rendering: tables commit row-by-row from the delimiter row on, and lists item-by-item, instead of waiting for the whole block.
-- Full CommonMark blocks and inlines — raw HTML is escaped rather than passed through — plus GFM tables and strikethrough via flavor factories.
+- Full CommonMark blocks and inlines — raw HTML is escaped rather than passed through — plus GFM tables, task lists, strikethrough, and extended autolinks via flavor factories.
 - Frame-batched DOM writes when given a scheduler.
 - Custom renderers and targets through two small interfaces.
 
@@ -127,7 +127,7 @@ One stream renders one document: after `close`, render the next document with fr
 
 ## MVP limitations
 
-Raw HTML is escaped rather than passed through. Links allow only `http:`, `https:`, paths, and fragments; other destinations stay literal. No task lists, bare-URL autolinking, or footnotes yet.
+Raw HTML is escaped rather than passed through. Links allow only `http:`, `https:`, `mailto:`, `xmpp:`, paths, queries, and fragments; other destinations stay literal. Footnotes are not implemented.
 
 ## Roadmap
 

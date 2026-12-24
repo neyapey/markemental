@@ -29,4 +29,6 @@ export interface Block {
   level?: number;
   /** Fence info string for `"fence"` blocks, when present. */
   language?: string;
+  /** Task list marker state for a list item's first paragraph. */
+  task?: { checked: boolean };
 }

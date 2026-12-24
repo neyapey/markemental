@@ -1,6 +1,13 @@
 import { Block } from "./block";
 
 /**
+ * Horizontal alignment parsed from a table delimiter cell.
+ *
+ * @internal
+ */
+export type TableAlignment = "left" | "center" | "right" | null;
+
+/**
  * Structural piece of a document emitted as lines are parsed.
  *
  * @remarks
@@ -25,6 +32,6 @@ export type ParseFragment =
   | { kind: "itemStart" }
   | { kind: "itemEnd" }
   | { kind: "refDef"; label: string }
-  | { kind: "tableHead"; headLine: string; delimLine: string }
-  | { kind: "tableRow"; line: string }
+  | { kind: "tableHead"; header: string[]; aligns: TableAlignment[] }
+  | { kind: "tableRow"; cells: string[] }
   | { kind: "tableEnd" };

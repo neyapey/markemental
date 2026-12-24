@@ -8,7 +8,8 @@ import type { CommonMarkRendererConfig } from "./commonmark";
  * Renderer for GitHub Flavored Markdown.
  *
  * @remarks
- * Supports CommonMark blocks and inlines plus GFM tables and strikethrough.
+ * Supports CommonMark blocks and inlines plus GFM tables, task list items,
+ * strikethrough, and extended autolinks.
  *
  * Standalone: shares internal helpers with `CommonMarkRenderer`, but
  * extends nothing flavor-specific. Consult the full documentation for
