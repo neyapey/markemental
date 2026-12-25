@@ -837,6 +837,14 @@ Further rules:
   live in `renderers/utils.ts` once the first one
   exists (no renderer utility has been needed yet, so
   the module does not exist).
+- Built-in sanitization policy lives in one internal
+  module, `renderers/internal/sanitizer.ts`: destination
+  cleaning (`cleanUrl`), the scheme allowlist
+  (`isAllowedUrl`), their combined `sanitizeUrl`, and
+  raw-HTML escaping (`escapeRawHtml`, currently a dummy
+  escaping every tag per §4.7 and §7.7). New sanitization
+  decisions go there so the integrated sanitizer (§13)
+  swaps one module instead of changing the parsers.
 - Generated parser data tables
   (`src/renderers/internal/parser/entities.ts` for the
   WHATWG named-entity list and `unicode-tables.ts` for

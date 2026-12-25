@@ -95,6 +95,15 @@ describe("commonmark inlines", () => {
   it("honors backslash escapes", async () => {
     await expect(render("\\*literal\\*\n")).resolves.toBe("<p>*literal*</p>");
   });
+
+  it("escapes raw HTML while decoding entities in text", async () => {
+    await expect(render("<script>alert(1)</script>\n")).resolves.toBe(
+      "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>",
+    );
+    await expect(render("<span>&amp;</span>\n")).resolves.toBe(
+      "<p>&lt;span&gt;&amp;&lt;/span&gt;</p>",
+    );
+  });
 });
 
 describe("link destination allowlist", () => {

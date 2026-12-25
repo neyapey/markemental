@@ -1,6 +1,4 @@
 import {
-  cleanUrl,
-  isAllowedUrl,
   isAsciiLetterCp,
   isAsciiPunctCp,
   isDigitCp,
@@ -10,6 +8,7 @@ import {
   normalizeLabel,
   prevCodePoint,
 } from "./text";
+import { isAllowedUrl, sanitizeUrl } from "../sanitizer";
 import {
   findExtendedUrlStart,
   hasExtendedAutolinkHint,
@@ -183,16 +182,16 @@ function applyEmailAutolinks(nodes: InlineNode[]): void {
     if (node.kind === "text") {
       const segments = splitEmailAutolinks(node.text);
       if (segments !== null) {
-        const replacement: InlineNode[] = segments.map((segment) =>
-          segment.kind === "text"
-            ? { kind: "text", text: segment.text }
-            : {
-                kind: "link",
-                dest: segment.dest,
-                title: null,
-                children: [{ kind: "text", text: segment.label }],
-              },
-        );
+        const replacement: InlineNode[] = segments.map((segment) => {
+          if (segment.kind === "text") return { kind: "text", text: segment.text };
+          if (!isAllowedUrl(segment.dest, true)) return { kind: "text", text: segment.label };
+          return {
+            kind: "link",
+            dest: segment.dest,
+            title: null,
+            children: [{ kind: "text", text: segment.label }],
+          };
+        });
         nodes.splice(i, 1, ...replacement);
         i += replacement.length;
         continue;
@@ -280,7 +279,7 @@ class InlineParser {
       (code === 119 || code === 72 || code === 104)
     ) {
       const auto = matchExtendedUrlAutolink(src, i);
-      if (auto !== null) {
+      if (auto !== null && isAllowedUrl(auto.dest, this.#options.gfm)) {
         this.#out.push({
           kind: "link",
           dest: auto.dest,
@@ -476,7 +475,7 @@ class InlineParser {
     if (this.#src[i + 1] === "(") {
       const tail = parseInlineTail(this.#src, i + 1);
       if (tail !== null) {
-        this.#formLink(top, cleanUrl(decodeEscapesAndEntities(tail.dest)), decodeTitle(tail.title));
+        this.#formLink(top, decodeEscapesAndEntities(tail.dest), decodeTitle(tail.title));
         return tail.end;
       }
     }
@@ -495,7 +494,7 @@ class InlineParser {
       const normalized = normalizeLabel(raw);
       const ref = this.#options.resolveRef(normalized);
       if (ref !== null) {
-        this.#formLink(top, cleanUrl(decodeEscapesAndEntities(ref.dest)), decodeTitle(ref.title));
+        this.#formLink(top, decodeEscapesAndEntities(ref.dest), decodeTitle(ref.title));
         return end;
       }
       (this.#unresolved ??= new Set()).add(normalized);
@@ -504,15 +503,15 @@ class InlineParser {
     return i + 1;
   }
 
-  #formLink(top: Bracket, dest: string, title: string | null): void {
+  #formLink(top: Bracket, rawDest: string, title: string | null): void {
     const children = this.#out.splice(top.outIndex);
     const inner = this.#delims.splice(top.delimCount);
     processEmphasis(children, inner);
-    if (!isAllowedUrl(dest, this.#options.gfm)) {
+    const dest = sanitizeUrl(rawDest, this.#options.gfm);
+    if (dest === null) {
       // Disallowed destinations stay literal: links keep their children
       // without the anchor; images keep their alt text. Outer brackets
       // stay active, since no link formed to forbid them.
-      // TODO(sanitizer): support more schemes through careful filtering.
       if (top.isImage) this.#out.push({ kind: "text", text: plainText(children) });
       else for (const child of children) this.#out.push(child);
       return;
@@ -538,8 +537,8 @@ class InlineParser {
     const inner = this.#src.slice(i + 1, close);
     const uri = matchUriAutolink(inner);
     if (uri !== null) {
-      const dest = cleanUrl(uri);
-      if (isAllowedUrl(dest, this.#options.gfm)) {
+      const dest = sanitizeUrl(uri, this.#options.gfm);
+      if (dest !== null) {
         this.#out.push({ kind: "link", dest, title: null, children: [{ kind: "text", text: uri }] });
         return close + 1;
       }
