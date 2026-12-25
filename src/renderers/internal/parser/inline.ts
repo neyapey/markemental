@@ -884,6 +884,42 @@ function bottomIndex(char: string, canOpen: boolean, origLength: number): number
   return base + (canOpen ? 3 : 0) + (origLength % 3);
 }
 
+interface EmphasisOp {
+  openerIdx: number;
+  closerIdx: number;
+  use: number;
+  tag: "em" | "strong" | "del";
+  dropOpener: boolean;
+  dropCloser: boolean;
+}
+
+// Small node lists are cheaper with direct array splices; larger ones use
+// the linked-list path below to avoid quadratic re-indexing.
+const EMPHASIS_LINKED_LIST_THRESHOLD = 256;
+
+function applyEmphasisDirect(
+  nodes: InlineNode[],
+  opener: Delimiter,
+  closer: Delimiter,
+  use: number,
+  tag: "em" | "strong" | "del",
+  dropOpener: boolean,
+  dropCloser: boolean,
+): void {
+  opener.node.text = opener.node.text.slice(0, opener.node.text.length - use);
+  closer.node.text = closer.node.text.slice(0, closer.node.text.length - use);
+  const at = nodes.indexOf(opener.node);
+  const to = nodes.indexOf(closer.node);
+  const children = nodes.splice(at + 1, to - at - 1);
+  nodes.splice(at + 1, 0, { kind: tag, children } as InlineNode);
+  let closerPos = at + 2;
+  if (dropOpener) {
+    nodes.splice(at, 1);
+    closerPos--;
+  }
+  if (dropCloser) nodes.splice(closerPos, 1);
+}
+
 /**
  * Resolve emphasis in a node list against its delimiter runs, wrapping
  * matched spans in place. Runs that never match stay literal text.
@@ -897,6 +933,8 @@ export function processEmphasis(nodes: InlineNode[], runs: Delimiter[]): void {
   // same-class followers need not look beneath it.
   const bottoms: Array<Delimiter | null> = [];
   for (let k = 0; k < 18; k++) bottoms.push(null);
+  const linked = nodes.length > EMPHASIS_LINKED_LIST_THRESHOLD;
+  const ops: EmphasisOp[] | null = linked ? [] : null;
   let closerIdx = 0;
   while (closerIdx < runs.length) {
     const closer = runs[closerIdx] as Delimiter;
@@ -945,27 +983,88 @@ export function processEmphasis(nodes: InlineNode[], runs: Delimiter[]): void {
         ? 2
         : 1;
     const tag: "em" | "strong" | "del" = strikethrough ? "del" : use === 2 ? "strong" : "em";
-    const at = nodes.indexOf(opener.node);
-    const to = nodes.indexOf(closer.node);
+    const matchedCloserIdx = closerIdx;
     opener.length -= use;
     closer.length -= use;
-    opener.node.text = opener.node.text.slice(0, opener.node.text.length - use);
-    closer.node.text = closer.node.text.slice(0, closer.node.text.length - use);
-    const children = nodes.splice(at + 1, to - at - 1);
-    nodes.splice(at + 1, 0, { kind: tag, children } as InlineNode);
-    for (let k = openerIdx + 1; k < closerIdx; k++) (runs[k] as Delimiter).dead = true;
-    let closerPos = at + 2;
-    if (opener.length === 0) {
-      nodes.splice(at, 1);
-      opener.dead = true;
-      closerPos--;
+    for (let k = openerIdx + 1; k < matchedCloserIdx; k++) (runs[k] as Delimiter).dead = true;
+    const dropOpener = opener.length === 0;
+    const dropCloser = closer.length === 0;
+    if (dropOpener) opener.dead = true;
+    if (dropCloser) closer.dead = true;
+    if (ops === null) {
+      applyEmphasisDirect(nodes, opener, closer, use, tag, dropOpener, dropCloser);
+    } else {
+      ops.push({
+        openerIdx,
+        closerIdx: matchedCloserIdx,
+        use,
+        tag,
+        dropOpener,
+        dropCloser,
+      });
     }
-    if (closer.length === 0) {
-      nodes.splice(closerPos, 1);
-      closer.dead = true;
-      closerIdx++;
+    if (dropCloser) closerIdx++;
+  }
+  if (ops === null || ops.length === 0) return;
+  // Apply matches in a linked list of node indices so wrapping spans and
+  // dropping empty delimiter runs are O(1) instead of O(nodes) splices.
+  const n = nodes.length;
+  const values = nodes.slice();
+  const prev: number[] = new Array(n);
+  const next: number[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    prev[i] = i - 1;
+    next[i] = i + 1;
+  }
+  next[n - 1] = -1;
+  let head = 0;
+  // Delimiter runs are created in node order, so one walk records each
+  // run's list position without a lookup table.
+  const runItems: number[] = new Array(runs.length);
+  let runAt = 0;
+  for (let i = 0; i < n; i++) {
+    if (runAt < runs.length && (runs[runAt] as Delimiter).node === nodes[i]) {
+      runItems[runAt] = i;
+      runAt++;
     }
   }
+  for (const op of ops) {
+    const openerItem = runItems[op.openerIdx] as number;
+    const closerItem = runItems[op.closerIdx] as number;
+    const children: InlineNode[] = [];
+    let cursor = next[openerItem] as number;
+    while (cursor !== closerItem) {
+      children.push(values[cursor] as InlineNode);
+      cursor = next[cursor] as number;
+    }
+    const opener = runs[op.openerIdx] as Delimiter;
+    const closer = runs[op.closerIdx] as Delimiter;
+    opener.node.text = opener.node.text.slice(0, opener.node.text.length - op.use);
+    closer.node.text = closer.node.text.slice(0, closer.node.text.length - op.use);
+    const wrapper = values.length;
+    values.push({ kind: op.tag, children } as InlineNode);
+    prev.push(-1);
+    next.push(-1);
+    if (op.dropOpener) {
+      const p = prev[openerItem] as number;
+      if (p === -1) head = wrapper;
+      else next[p] = wrapper;
+      prev[wrapper] = p;
+    } else {
+      next[openerItem] = wrapper;
+      prev[wrapper] = openerItem;
+    }
+    if (op.dropCloser) {
+      const nx = next[closerItem] as number;
+      if (nx !== -1) prev[nx] = wrapper;
+      next[wrapper] = nx;
+    } else {
+      next[wrapper] = closerItem;
+      prev[closerItem] = wrapper;
+    }
+  }
+  nodes.length = 0;
+  for (let cur = head; cur !== -1; cur = next[cur] as number) nodes.push(values[cur] as InlineNode);
 }
 
 function stripTrailingSpacesTabs(line: string): string {
