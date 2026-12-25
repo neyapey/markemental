@@ -639,9 +639,9 @@ literal.
 - Escapes: backslash plus ASCII punctuation yields the
   punctuation; before a line ending it yields a hard
   break; otherwise the backslash stays literal.
-- Entities: named references from the HTML tables plus
-  decimal and hexadecimal numeric references, each
-  requiring `;`. Unknown names stay literal.
+- Entities: named references from the vendored HTML table
+  (§11) plus decimal and hexadecimal numeric references,
+  each requiring `;`. Unknown names stay literal.
 - Code spans: equal-length backtick runs delimit raw
   content (no escapes or emphasis inside); line endings
   fold to spaces, and one surrounding space pair strips
@@ -837,6 +837,15 @@ Further rules:
   live in `renderers/utils.ts` once the first one
   exists (no renderer utility has been needed yet, so
   the module does not exist).
+- Generated parser data tables
+  (`src/renderers/internal/parser/entities.ts` for the
+  WHATWG named-entity list and `unicode-tables.ts` for
+  UCD `UnicodeData.txt` punctuation and whitespace,
+  Unicode 16.0) are vendored and MUST NOT be edited by
+  hand. Regenerate them with `scripts/gen-tables.mjs`,
+  which reads the two source files from `scripts/` when
+  they are fetched there; the script lives outside `src/`
+  and is not part of the published package.
 - Public modules sit at the top of each directory;
   private ones live in `internal/` and MUST NOT be
   exported from the barrel. Internal modules MAY import
