@@ -102,15 +102,38 @@ const EMPTY_NODES: InlineNode[] = [];
 
 const SPECIAL_CM_RE = /[\\`*_\[\]<&\n!]/;
 const SPECIAL_GFM_RE = /[\\`*_\[\]<&\n!~]/;
-const SPECIAL_CM_GLOBAL_RE = new RegExp(SPECIAL_CM_RE.source, "g");
-const SPECIAL_GFM_GLOBAL_RE = new RegExp(SPECIAL_GFM_RE.source, "g");
 
-function nextInlineSpecial(src: string, from: number, gfm: boolean, allowAutolinks: boolean): number {
-  const re = gfm ? SPECIAL_GFM_GLOBAL_RE : SPECIAL_CM_GLOBAL_RE;
-  re.lastIndex = from;
-  const match = re.exec(src);
-  let next = match === null ? src.length : match.index;
-  if (gfm && allowAutolinks) {
+function isInlineSpecialCode(cp: number, gfm: boolean): boolean {
+  switch (cp) {
+    case 0x5c:
+    case 0x60:
+    case 0x2a:
+    case 0x5f:
+    case 0x5b:
+    case 0x5d:
+    case 0x3c:
+    case 0x26:
+    case 0x0a:
+    case 0x21:
+      return true;
+    case 0x7e:
+      return gfm;
+    default:
+      return false;
+  }
+}
+
+function nextInlineSpecial(
+  src: string,
+  from: number,
+  gfm: boolean,
+  allowAutolinks: boolean,
+  extendedHints: boolean,
+): number {
+  const len = src.length;
+  let next = from;
+  while (next < len && !isInlineSpecialCode(src.charCodeAt(next), gfm)) next++;
+  if (extendedHints && allowAutolinks) {
     const auto = findExtendedUrlStart(src, from, next);
     if (auto !== -1) next = auto;
   }
@@ -238,10 +261,12 @@ class InlineParser {
   #delims: Delimiter[] = [];
   #unresolved: Set<string> | null = null;
   #sealed = false;
+  #extendedHints: boolean;
 
   constructor(src: string, options: InlineOptions) {
     this.#src = src;
     this.#options = options;
+    this.#extendedHints = options.gfm && hasExtendedAutolinkHint(src);
   }
 
   parse(): InlineResult {
@@ -274,7 +299,7 @@ class InlineParser {
     const src = this.#src;
     const code = src.charCodeAt(i);
     if (
-      this.#options.gfm &&
+      this.#extendedHints &&
       this.#brackets.length === 0 &&
       (code === 119 || code === 72 || code === 104)
     ) {
@@ -300,7 +325,13 @@ class InlineParser {
     if (code === 38) return this.#entity(i);
     if (code === 10) return this.#newline(i);
     if (code === 33) return this.#bang(i);
-    const end = nextInlineSpecial(src, i + 1, this.#options.gfm, this.#brackets.length === 0);
+    const end = nextInlineSpecial(
+      src,
+      i + 1,
+      this.#options.gfm,
+      this.#brackets.length === 0,
+      this.#extendedHints,
+    );
     this.#pushText(src.slice(i, end));
     return end;
   }

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Improved emphasis resolution performance: emphasis inside a single large block now renders in linear time instead of quadratic time. Rendering behavior and public API are unchanged.
+- Improved inline scanning performance for long text blocks: special characters are scanned directly, and GFM blocks without autolink hints skip extended-autolink boundary scanning. Rendering behavior and public API are unchanged.
+
 ## [0.8.0] - 2026-12-25
 
 ### Added
