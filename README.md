@@ -136,7 +136,7 @@ Raw HTML is escaped rather than passed through. Links allow `http:`, `https:`, `
 - [x] MVP
 - [x] Full CommonMark implementation
 - [x] Full GFM implementation
-- [ ] Integrated sanitizer
+- [ ] Integrated sanitizer (in progress)
 - [ ] Server-side rendering support
 - [ ] Client side rendering support
 - [ ] HTMX support
