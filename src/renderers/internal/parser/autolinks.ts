@@ -68,22 +68,34 @@ function isAsciiWhitespace(code: number): boolean {
  */
 export function findExtendedUrlStart(src: string, from: number, limit = src.length): number {
   const end = limit < src.length ? limit : src.length;
-  for (let i = from; i < end; i++) {
-    const code = src.charCodeAt(i);
+  let i = from;
+  for (;;) {
+    let next = src.indexOf("w", i);
+    if (next === -1 || next >= end) next = -1;
+    if (next !== i) {
+      const h = src.indexOf("h", i);
+      if (h !== -1 && h < end && (next === -1 || h < next)) next = h;
+      if (next !== i) {
+        const H = src.indexOf("H", i);
+        if (H !== -1 && H < end && (next === -1 || H < next)) next = H;
+      }
+    }
+    if (next === -1) return -1;
+    const code = src.charCodeAt(next);
     if (code === 0x77) {
       if (
-        src.charCodeAt(i + 1) === 0x77 &&
-        src.charCodeAt(i + 2) === 0x77 &&
-        src.charCodeAt(i + 3) === 0x2e &&
-        isBoundaryChar(src, i)
+        src.charCodeAt(next + 1) === 0x77 &&
+        src.charCodeAt(next + 2) === 0x77 &&
+        src.charCodeAt(next + 3) === 0x2e &&
+        isBoundaryChar(src, next)
       ) {
-        return i;
+        return next;
       }
-    } else if ((code === 0x68 || code === 0x48) && httpSchemeLengthAt(src, i) !== 0) {
-      if (isBoundaryChar(src, i)) return i;
+    } else if (httpSchemeLengthAt(src, next) !== 0 && isBoundaryChar(src, next)) {
+      return next;
     }
+    i = next + 1;
   }
-  return -1;
 }
 
 /**

@@ -193,22 +193,22 @@ export function matchEntity(text: string, amp: number): EntityMatch | null {
  * @returns The decoded text.
  */
 export function decodeEntities(text: string): string {
-  if (!text.includes("&")) return text;
+  let amp = text.indexOf("&");
+  if (amp === -1) return text;
   let out = "";
-  let i = 0;
-  while (i < text.length) {
-    if (text[i] === "&") {
-      const entity = matchEntity(text, i);
-      if (entity !== null) {
-        out += entity.text;
-        i = entity.end;
-        continue;
-      }
+  let last = 0;
+  while (amp !== -1) {
+    const entity = matchEntity(text, amp);
+    if (entity !== null) {
+      out += text.slice(last, amp) + entity.text;
+      last = entity.end;
+      amp = text.indexOf("&", last);
+    } else {
+      amp = text.indexOf("&", amp + 1);
     }
-    out += text[i];
-    i++;
   }
-  return out;
+  if (last === 0) return text;
+  return out + text.slice(last);
 }
 
 // Full case foldings from CaseFolding.txt whose result differs from lowercase:

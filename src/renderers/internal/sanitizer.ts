@@ -11,6 +11,18 @@ import type { SanitizerConfig, SanitizerMode } from "../sanitizer";
 import { isAsciiAlnumCp, isAsciiLetterCp } from "./parser/text";
 
 /**
+ * Allowed attribute names for one raw HTML tag.
+ *
+ * @internal
+ */
+export interface SanitizerAttrSet {
+  /** Lowercased allowed names in insertion order. */
+  readonly names: readonly string[];
+  /** Membership set for large allowlists. */
+  readonly set: ReadonlySet<string>;
+}
+
+/**
  * A normalized sanitizer policy for one renderer configuration and flavor.
  *
  * @internal
@@ -20,12 +32,12 @@ export interface SanitizerPolicy {
   readonly mode: SanitizerMode;
   /** Whether the GFM flavor is active. */
   readonly gfm: boolean;
-  /** Whether a raw HTML tag may be emitted. */
-  allowsTag(tag: string): boolean;
-  /** Whether an attribute may be emitted on a raw HTML tag. */
-  allowsAttr(tag: string, attr: string): boolean;
-  /** Whether an attribute carries a URL that needs scheme checking. */
-  isUrlAttr(attr: string): boolean;
+  /** Allowed raw HTML tags, or null when all tags pass through. */
+  readonly allowedTags: ReadonlySet<string> | null;
+  /** Allowed attributes per tag, or null when all attributes pass through. */
+  readonly allowedAttrs: ReadonlyMap<string, SanitizerAttrSet> | null;
+  /** Attribute names whose values carry URLs. */
+  readonly urlAttrs: ReadonlySet<string>;
   /** Whether a decoded URL attribute value is allowed under the current mode. */
   isUrlValueAllowed(attr: string, value: string): boolean;
   /** Whether a complete link destination is allowed under the current mode. */
@@ -120,71 +132,78 @@ export function createSanitizerPolicy(
   const source: SanitizerConfig = config ?? {};
   const mode: SanitizerMode =
     source.mode === "escape" || source.mode === "bypass" ? source.mode : "sanitize";
-  const markdownTags = gfm ? MARKDOWN_TAGS_GFM : MARKDOWN_TAGS_COMMONMARK;
-  const extraTags = new Map<string, true | Set<string>>();
+  const bypass = mode === "bypass";
+  const allowedTags = new Set(mode === "sanitize" || mode === "escape" ? (gfm ? MARKDOWN_TAGS_GFM : MARKDOWN_TAGS_COMMONMARK) : []);
+  const extraAttrs = new Map<string, Set<string>>();
+  let wildcardAttrs: Set<string> | null = null;
   const rawAllow = source.allow;
   if (rawAllow !== undefined && rawAllow !== null && typeof rawAllow === "object") {
     for (const key of Object.keys(rawAllow)) {
       const value = rawAllow[key];
       const tag = key.toLowerCase();
+      allowedTags.add(tag);
       if (value === true) {
-        extraTags.set(tag, true);
+        if (tag === "*") wildcardAttrs ??= new Set();
       } else if (Array.isArray(value)) {
         const attrs = new Set<string>();
         for (const attr of value) attrs.add(String(attr).toLowerCase());
-        extraTags.set(tag, attrs);
+        if (tag === "*") {
+          wildcardAttrs ??= new Set();
+          for (const attr of attrs) wildcardAttrs.add(attr);
+        } else {
+          extraAttrs.set(tag, attrs);
+        }
       }
     }
   }
-
-  const allowsTag = (tag: string): boolean => {
-    if (mode === "bypass") return true;
-    if (markdownTags.has(tag)) return true;
-    return extraTags.has(tag);
-  };
-  const allowsAttr = (tag: string, attr: string): boolean => {
-    if (mode === "bypass") return true;
-    const defaults = DEFAULT_ATTRS[tag];
-    if (defaults !== undefined && defaults.includes(attr)) return true;
-    const extra = extraTags.get(tag);
-    if (extra instanceof Set && extra.has(attr)) return true;
-    const wildcard = extraTags.get("*");
-    return wildcard instanceof Set && wildcard.has(attr);
-  };
-  const isUrlAttr = (attr: string): boolean => URL_ATTRS.has(attr);
-  const isUrlValueAllowed = (attr: string, value: string): boolean => {
-    if (mode === "bypass") return true;
-    if (attr === "srcset") {
-      for (const candidate of value.split(",")) {
-        const url = candidate.trim().split(/\s+/, 1)[0] ?? "";
-        if (!urlAllowsMode(url, gfm, mode)) return false;
+  const allowedAttrs = new Map<string, SanitizerAttrSet>();
+  if (!bypass) {
+    for (const tag of allowedTags) {
+      const defaults = DEFAULT_ATTRS[tag];
+      const extra = extraAttrs.get(tag);
+      if ((defaults === undefined || defaults.length === 0) && extra === undefined && wildcardAttrs === null) {
+        continue;
       }
-      return true;
+      const attrs = new Set<string>();
+      if (defaults !== undefined) for (const attr of defaults) attrs.add(attr);
+      if (extra !== undefined) for (const attr of extra) attrs.add(attr);
+      if (wildcardAttrs !== null) for (const attr of wildcardAttrs) attrs.add(attr);
+      if (attrs.size > 0) allowedAttrs.set(tag, { names: [...attrs], set: attrs });
     }
-    return urlAllowsMode(value, gfm, mode);
-  };
-  const allowsDestination = (dest: string): boolean => urlAllowsMode(dest, gfm, mode);
+  }
+
+  const urlAllows =
+    mode === "escape"
+      ? (value: string): boolean => isAllowedUrl(value, gfm)
+      : isAllowedSafeUrl;
+  const isUrlValueAllowed = bypass
+    ? (): boolean => true
+    : (attr: string, value: string): boolean => {
+        if (attr === "srcset") {
+          for (const candidate of value.split(",")) {
+            const url = candidate.trim().split(/\s+/, 1)[0] ?? "";
+            if (!urlAllows(url)) return false;
+          }
+          return true;
+        }
+        return urlAllows(value);
+      };
+  const allowsDestination = bypass ? (): boolean => true : urlAllows;
   const sanitizeLinkDest = (raw: string): string | null => {
     const cleaned = cleanUrl(raw);
-    return urlAllowsMode(cleaned, gfm, mode) ? cleaned : null;
+    return bypass || urlAllows(cleaned) ? cleaned : null;
   };
 
   return {
     mode,
     gfm,
-    allowsTag,
-    allowsAttr,
-    isUrlAttr,
+    allowedTags: bypass ? null : allowedTags,
+    allowedAttrs: bypass ? null : allowedAttrs,
+    urlAttrs: URL_ATTRS,
     isUrlValueAllowed,
     allowsDestination,
     sanitizeLinkDest,
   };
-}
-
-function urlAllowsMode(value: string, gfm: boolean, mode: SanitizerMode): boolean {
-  if (mode === "bypass") return true;
-  if (mode === "escape") return isAllowedUrl(value, gfm);
-  return isAllowedSafeUrl(value);
 }
 
 function schemeEquals(value: string, start: number, end: number, lower: string): boolean {
@@ -193,6 +212,46 @@ function schemeEquals(value: string, start: number, end: number, lower: string):
     if ((value.charCodeAt(start + k) | 0x20) !== lower.charCodeAt(k)) return false;
   }
   return true;
+}
+
+/**
+ * Whether a scheme range is one of the safe sanitize-mode schemes.
+ *
+ * @param value - URL or attribute value.
+ * @param start - Offset of the scheme's first letter.
+ * @param end - Offset of the colon ending the scheme.
+ * @returns True when the scheme is in the safe allowlist.
+ */
+function isSafeScheme(value: string, start: number, end: number): boolean {
+  const length = end - start;
+  switch (value.charCodeAt(start) | 0x20) {
+    case 0x68: // h: http / https
+      if (length === 4) return schemeEquals(value, start, end, "http");
+      return length === 5 && schemeEquals(value, start, end, "https");
+    case 0x6d: // m: mailto / matrix / magnet
+      if (length !== 6) return false;
+      return (
+        schemeEquals(value, start, end, "mailto") ||
+        schemeEquals(value, start, end, "matrix") ||
+        schemeEquals(value, start, end, "magnet")
+      );
+    case 0x74: // t: tel
+      return length === 3 && schemeEquals(value, start, end, "tel");
+    case 0x73: // s: sms
+      return length === 3 && schemeEquals(value, start, end, "sms");
+    case 0x66: // f: ftp / ftps
+      if (length === 3) return schemeEquals(value, start, end, "ftp");
+      return length === 4 && schemeEquals(value, start, end, "ftps");
+    case 0x69: // i: irc / ircs
+      if (length === 3) return schemeEquals(value, start, end, "irc");
+      return length === 4 && schemeEquals(value, start, end, "ircs");
+    case 0x78: // x: xmpp
+      return length === 4 && schemeEquals(value, start, end, "xmpp");
+    case 0x77: // w: webcal
+      return length === 6 && schemeEquals(value, start, end, "webcal");
+    default:
+      return false;
+  }
 }
 
 /**
@@ -223,10 +282,7 @@ function isAllowedSafeUrl(value: string): boolean {
     const cp = value.charCodeAt(i);
     if (cp === 0x3a) {
       if (normalized === null) {
-        for (const scheme of SAFE_URL_SCHEMES) {
-          if (schemeEquals(value, start, i, scheme)) return true;
-        }
-        return false;
+        return isSafeScheme(value, start, i);
       }
       return SAFE_URL_SCHEMES.includes(normalized);
     }

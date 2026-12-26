@@ -10,7 +10,6 @@ import {
   prevCodePoint,
 } from "./text";
 import {
-  filterHtmlAttrs,
   findRawTextClose,
   isRcdataTag,
   isVoidTag,
@@ -116,26 +115,10 @@ const EMPTY_NODES: InlineNode[] = [];
 
 const SPECIAL_CM_RE = /[\\`*_\[\]<&\n!]/;
 const SPECIAL_GFM_RE = /[\\`*_\[\]<&\n!~]/;
-
-function isInlineSpecialCode(cp: number, gfm: boolean): boolean {
-  switch (cp) {
-    case 0x5c:
-    case 0x60:
-    case 0x2a:
-    case 0x5f:
-    case 0x5b:
-    case 0x5d:
-    case 0x3c:
-    case 0x26:
-    case 0x0a:
-    case 0x21:
-      return true;
-    case 0x7e:
-      return gfm;
-    default:
-      return false;
-  }
-}
+const SPECIAL_CM_TABLE = new Uint8Array(128);
+const SPECIAL_GFM_TABLE = new Uint8Array(128);
+for (const ch of "\\`*_[]<&\n!") SPECIAL_CM_TABLE[ch.charCodeAt(0)] = 1;
+for (const ch of "\\`*_[]<&\n!~") SPECIAL_GFM_TABLE[ch.charCodeAt(0)] = 1;
 
 function nextInlineSpecial(
   src: string,
@@ -144,9 +127,10 @@ function nextInlineSpecial(
   allowAutolinks: boolean,
   extendedHints: boolean,
 ): number {
+  const table = gfm ? SPECIAL_GFM_TABLE : SPECIAL_CM_TABLE;
   const len = src.length;
   let next = from;
-  while (next < len && !isInlineSpecialCode(src.charCodeAt(next), gfm)) next++;
+  while (next < len && table[src.charCodeAt(next)] !== 1) next++;
   if (extendedHints && allowAutolinks) {
     const auto = findExtendedUrlStart(src, from, next);
     if (auto !== -1) next = auto;
@@ -579,7 +563,7 @@ class InlineParser {
   #angle(i: number): number {
     const policy = this.#options.sanitizer;
     if (policy.mode !== "escape") {
-      const scanned = scanInlineHtml(this.#src, i, this.#options.gfm);
+      const scanned = scanInlineHtml(this.#src, i, this.#options.gfm, policy);
       if (scanned !== null) return this.#htmlToken(scanned);
     }
     const close = this.#src.indexOf(">", i + 1);
@@ -620,11 +604,13 @@ class InlineParser {
       return scanned.end;
     }
     if (token.kind === "close") {
-      if (policy.allowsTag(token.tag)) this.#out.push({ kind: "htmlClose", tag: token.tag });
+      if (policy.allowedTags === null || policy.allowedTags.has(token.tag)) {
+        this.#out.push({ kind: "htmlClose", tag: token.tag });
+      }
       return scanned.end;
     }
     const tag = token.tag;
-    const allowed = policy.allowsTag(tag);
+    const allowed = policy.allowedTags === null || policy.allowedTags.has(tag);
     if (RAW_TEXT_TAGS.has(tag)) {
       const close = findRawTextClose(src, scanned.end, tag);
       if (close === null) {
@@ -632,7 +618,7 @@ class InlineParser {
         this.#out.push({
           kind: "htmlOpen",
           tag,
-          attrs: filterHtmlAttrs(policy, tag, token.attrs),
+          attrs: token.attrs,
           void: false,
         });
         const content = src.slice(scanned.end);
@@ -644,13 +630,12 @@ class InlineParser {
         }
         return src.length;
       }
-      const closing = scanInlineHtml(src, close.tagStart, this.#options.gfm);
-      const end = closing === null ? close.tagStart + tag.length + 2 : closing.end;
+      const end = close.closing.end;
       if (!allowed) return end;
       this.#out.push({
         kind: "htmlOpen",
         tag,
-        attrs: filterHtmlAttrs(policy, tag, token.attrs),
+        attrs: token.attrs,
         void: false,
       });
       const content = src.slice(scanned.end, close.contentEnd);
@@ -667,7 +652,7 @@ class InlineParser {
     this.#out.push({
       kind: "htmlOpen",
       tag,
-      attrs: filterHtmlAttrs(policy, tag, token.attrs),
+      attrs: token.attrs,
       void: isVoidTag(tag),
     });
     return scanned.end;

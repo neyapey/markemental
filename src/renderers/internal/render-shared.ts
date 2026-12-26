@@ -1,7 +1,7 @@
 import { HTMLTarget, NodeId } from "../../api/target";
 import { Block } from "./block";
 import type { ParseFragment } from "./fragments";
-import { filterHtmlAttrs, isVoidTag, RAW_TEXT_TAGS, tokenizeHtml } from "./html";
+import { isVoidTag, RAW_TEXT_TAGS, tokenizeHtml } from "./html";
 import type { SanitizerPolicy } from "./sanitizer";
 import {
   decodeEscapesAndEntities,
@@ -367,7 +367,8 @@ export class FragmentApplier {
   #emitHtmlBlock(lines: string[]): void {
     const raw = lines.join("\n");
     const policy = this.#policy;
-    const tokens = tokenizeHtml(raw, policy.gfm);
+    const tokens = tokenizeHtml(raw, policy);
+    const allowedTags = policy.allowedTags;
     let suppressRaw: string | null = null;
     for (const token of tokens) {
       if (token.kind === "text") {
@@ -378,11 +379,11 @@ export class FragmentApplier {
       }
       if (token.kind === "open") {
         if (suppressRaw !== null) continue;
-        if (!policy.allowsTag(token.tag)) {
+        if (allowedTags !== null && !allowedTags.has(token.tag)) {
           if (RAW_TEXT_TAGS.has(token.tag)) suppressRaw = token.tag;
           continue;
         }
-        const attrs = filterHtmlAttrs(policy, token.tag, token.attrs);
+        const attrs = token.attrs;
         const id = this.#target.appendEmpty(this.#parent(), token.tag, attrs ?? undefined);
         if (!isVoidTag(token.tag)) this.#stack.push({ kind: "html", id, tag: token.tag });
         continue;
@@ -392,7 +393,7 @@ export class FragmentApplier {
           if (suppressRaw === token.tag) suppressRaw = null;
           continue;
         }
-        if (!policy.allowsTag(token.tag)) continue;
+        if (allowedTags !== null && !allowedTags.has(token.tag)) continue;
         this.#closeHtmlTag(token.tag);
         continue;
       }
