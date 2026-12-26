@@ -11,6 +11,74 @@ import type { SanitizerConfig, SanitizerMode } from "../sanitizer";
 import { isAsciiAlnumCp, isAsciiLetterCp } from "./parser/text";
 
 /**
+ * Group lowercased tag names by length and first two characters.
+ *
+ * @param names - Tag names to group.
+ * @returns Buckets keyed by the tag name shape.
+ * @internal
+ */
+export function buildTagGroups(
+  names: Iterable<string>,
+): ReadonlyMap<number, string | readonly string[]> {
+  const groups = new Map<number, string | string[]>();
+  for (const name of names) {
+    const len = name.length;
+    if (len === 0 || len > 0xffff) continue;
+    const c0 = name.charCodeAt(0) | 0x20;
+    const c1 = len > 1 ? name.charCodeAt(1) | 0x20 : 0;
+    if (c0 > 0x7f || c1 > 0x7f) continue;
+    const key = (len << 16) | (c0 << 8) | c1;
+    const existing = groups.get(key);
+    if (existing === undefined) groups.set(key, name);
+    else if (typeof existing === "string") groups.set(key, [existing, name]);
+    else existing.push(name);
+  }
+  return groups;
+}
+
+/**
+ * Match a source tag name against grouped canonical names.
+ *
+ * @param groups - Groups from {@link buildTagGroups}.
+ * @param src - Source text.
+ * @param start - Tag name start offset.
+ * @param end - Tag name end offset.
+ * @returns The canonical allowed name, or null.
+ * @internal
+ */
+export function matchTagInSource(
+  groups: ReadonlyMap<number, string | readonly string[]>,
+  src: string,
+  start: number,
+  end: number,
+): string | null {
+  const len = end - start;
+  if (len === 0 || len > 0xffff) return null;
+  const c0 = src.charCodeAt(start) | 0x20;
+  const c1 = len > 1 ? (src.charCodeAt(start + 1) | 0x20) : 0;
+  const found = groups.get((len << 16) | (c0 << 8) | c1);
+  if (found === undefined) return null;
+  if (typeof found === "string") {
+    for (let k = 2; k < len; k++) {
+      if ((src.charCodeAt(start + k) | 0x20) !== found.charCodeAt(k)) return null;
+    }
+    return found;
+  }
+  for (let n = 0; n < found.length; n++) {
+    const name = found[n] as string;
+    let ok = true;
+    for (let k = 2; k < len; k++) {
+      if ((src.charCodeAt(start + k) | 0x20) !== name.charCodeAt(k)) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return name;
+  }
+  return null;
+}
+
+/**
  * Allowed attribute names for one raw HTML tag.
  *
  * @internal
@@ -32,8 +100,8 @@ export interface SanitizerPolicy {
   readonly mode: SanitizerMode;
   /** Whether the GFM flavor is active. */
   readonly gfm: boolean;
-  /** Allowed raw HTML tags, or null when all tags pass through. */
-  readonly allowedTags: ReadonlySet<string> | null;
+  /** Grouped allowed raw HTML tags, or null when all tags pass through. */
+  readonly allowedTagGroups: ReadonlyMap<number, string | readonly string[]> | null;
   /** Allowed attributes per tag, or null when all attributes pass through. */
   readonly allowedAttrs: ReadonlyMap<string, SanitizerAttrSet> | null;
   /** Attribute names whose values carry URLs. */
@@ -172,38 +240,60 @@ export function createSanitizerPolicy(
     }
   }
 
-  const urlAllows =
-    mode === "escape"
-      ? (value: string): boolean => isAllowedUrl(value, gfm)
-      : isAllowedSafeUrl;
-  const isUrlValueAllowed = bypass
-    ? (): boolean => true
-    : (attr: string, value: string): boolean => {
-        if (attr === "srcset") {
-          for (const candidate of value.split(",")) {
-            const url = candidate.trim().split(/\s+/, 1)[0] ?? "";
-            if (!urlAllows(url)) return false;
-          }
-          return true;
-        }
-        return urlAllows(value);
-      };
-  const allowsDestination = bypass ? (): boolean => true : urlAllows;
-  const sanitizeLinkDest = (raw: string): string | null => {
-    const cleaned = cleanUrl(raw);
-    return bypass || urlAllows(cleaned) ? cleaned : null;
-  };
+  let isUrlValueAllowed: (attr: string, value: string) => boolean;
+  let allowsDestination: (dest: string) => boolean;
+  let sanitizeLinkDest: (raw: string) => string | null;
+  if (bypass) {
+    isUrlValueAllowed = () => true;
+    allowsDestination = () => true;
+    sanitizeLinkDest = (raw: string): string => cleanUrl(raw);
+  } else if (mode === "escape") {
+    isUrlValueAllowed = (attr: string, value: string): boolean => {
+      if (attr === "srcset") {
+        return srcsetAllows(value, (url) => isAllowedUrl(url, gfm));
+      }
+      return isAllowedUrl(value, gfm);
+    };
+    allowsDestination = (dest: string): boolean => isAllowedUrl(dest, gfm);
+    sanitizeLinkDest = (raw: string): string | null => {
+      const cleaned = cleanUrl(raw);
+      return isAllowedUrl(cleaned, gfm) ? cleaned : null;
+    };
+  } else {
+    isUrlValueAllowed = (attr: string, value: string): boolean => {
+      if (attr === "srcset") {
+        return srcsetAllows(value, isAllowedSafeUrl);
+      }
+      return isAllowedSafeUrl(value);
+    };
+    allowsDestination = isAllowedSafeUrl;
+    sanitizeLinkDest = (raw: string): string | null => {
+      const cleaned = cleanUrl(raw);
+      return isAllowedSafeUrl(cleaned) ? cleaned : null;
+    };
+  }
 
   return {
     mode,
     gfm,
-    allowedTags: bypass ? null : allowedTags,
+    allowedTagGroups: bypass ? null : buildTagGroups(allowedTags),
     allowedAttrs: bypass ? null : allowedAttrs,
     urlAttrs: URL_ATTRS,
     isUrlValueAllowed,
     allowsDestination,
     sanitizeLinkDest,
   };
+}
+
+function srcsetAllows(
+  value: string,
+  checkUrl: (url: string) => boolean,
+): boolean {
+  for (const candidate of value.split(",")) {
+    const url = candidate.trim().split(/\s+/, 1)[0] ?? "";
+    if (!checkUrl(url)) return false;
+  }
+  return true;
 }
 
 function schemeEquals(value: string, start: number, end: number, lower: string): boolean {
@@ -314,6 +404,7 @@ const URL_SAFE_TABLE = new Uint8Array(128);
 for (const ch of "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!$&'()*+,-./:;=?@_~#$%") {
   URL_SAFE_TABLE[ch.charCodeAt(0)] = 1;
 }
+const URL_UNSAFE_RE = /[^0-9A-Za-z!$&'()*+,\-./:;=?@_~#$%]/;
 const HEX_DIGITS = "0123456789ABCDEF";
 
 function pushPercentEncoded(out: string[], byte: number): void {
@@ -351,6 +442,7 @@ function appendPercentEncoded(out: string[], cp: number): void {
  * @returns The cleaned destination.
  */
 export function cleanUrl(url: string): string {
+  if (!URL_UNSAFE_RE.test(url)) return url;
   let out: string[] | null = null;
   for (let i = 0; i < url.length; i++) {
     const unit = url.charCodeAt(i);

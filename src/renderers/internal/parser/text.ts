@@ -1,6 +1,14 @@
 import { NAMED_ENTITIES } from "./entities";
 import { UNICODE_PUNCT_RANGES, UNICODE_SPACE_SEPARATORS } from "./unicode-tables";
 
+const ASCII_LETTER_TABLE = new Uint8Array(128);
+for (let c = 0x41; c <= 0x5a; c++) ASCII_LETTER_TABLE[c] = 1;
+for (let c = 0x61; c <= 0x7a; c++) ASCII_LETTER_TABLE[c] = 1;
+const ASCII_ALNUM_TABLE = new Uint8Array(128);
+for (let c = 0x30; c <= 0x39; c++) ASCII_ALNUM_TABLE[c] = 1;
+for (let c = 0x41; c <= 0x5a; c++) ASCII_ALNUM_TABLE[c] = 1;
+for (let c = 0x61; c <= 0x7a; c++) ASCII_ALNUM_TABLE[c] = 1;
+
 /**
  * Read the code point ending at `index`, combining surrogate pairs.
  *
@@ -63,7 +71,7 @@ export function isDigitCp(cp: number): boolean {
  * @returns True for A–Z and a–z.
  */
 export function isAsciiLetterCp(cp: number): boolean {
-  return (cp >= 0x41 && cp <= 0x5a) || (cp >= 0x61 && cp <= 0x7a);
+  return ASCII_LETTER_TABLE[cp] === 1;
 }
 
 /**
@@ -73,7 +81,7 @@ export function isAsciiLetterCp(cp: number): boolean {
  * @returns True for A–Z, a–z, and 0–9.
  */
 export function isAsciiAlnumCp(cp: number): boolean {
-  return isAsciiLetterCp(cp) || isDigitCp(cp);
+  return ASCII_ALNUM_TABLE[cp] === 1;
 }
 
 /**
@@ -176,10 +184,10 @@ function parseNumericEntity(text: string, i: number): EntityMatch | null {
  */
 export function matchEntity(text: string, amp: number): EntityMatch | null {
   const after = amp + 1;
-  if (text[after] === "#") return parseNumericEntity(text, after + 1);
+  if (text.charCodeAt(after) === 0x23) return parseNumericEntity(text, after + 1);
   let end = after;
-  while (end < text.length && isAsciiAlnumCp(text.charCodeAt(end))) end++;
-  if (end === after || text[end] !== ";") return null;
+  while (ASCII_ALNUM_TABLE[text.charCodeAt(end)] === 1) end++;
+  if (end === after || text.charCodeAt(end) !== 0x3b) return null;
   const replacement = NAMED_ENTITIES[text.slice(after, end)];
   if (replacement === undefined) return null;
   return { text: replacement, end: end + 1 };

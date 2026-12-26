@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING:** In `sanitize` mode, link and image destinations (and raw HTML URL attributes) use a safe-scheme allowlist: `http:`, `https:`, `mailto:`, `tel:`, `sms:`, `ftp:`, `ftps:`, `irc:`, `ircs:`, `xmpp:`, `matrix:`, `magnet:`, `webcal:`, plus schemeless paths, queries, and fragments. `escape` keeps the previous allowlist; `bypass` skips scheme checks.
 - CommonMark and GFM conformance suites: raw-HTML and scheme examples that now match CommonMark 0.31.2 / GFM 0.29 behavior were unpinned.
 - Reduced attribute-application overhead in the synchronous DOM target by avoiding per-element attribute key and entry allocations. Rendering behavior and public API are unchanged.
+- Improved sanitizer and raw-HTML scanning performance across `sanitize`, `escape`, and `bypass` modes through canonical tag and attribute matching, table-based character scanning, faster entity decoding and URL cleaning, and reduced per-token allocation. Rendering behavior and public API are unchanged.
 
 ## [0.8.1] - 2026-12-25
 

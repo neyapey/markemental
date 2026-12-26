@@ -1,7 +1,7 @@
 import { HTMLTarget, NodeId } from "../../api/target";
 import { Block } from "./block";
 import type { ParseFragment } from "./fragments";
-import { isVoidTag, RAW_TEXT_TAGS, tokenizeHtml } from "./html";
+import { tokenizeHtml } from "./html";
 import type { SanitizerPolicy } from "./sanitizer";
 import {
   decodeEscapesAndEntities,
@@ -145,8 +145,14 @@ export function emitInlineNodes(target: HTMLTarget, parentId: NodeId, nodes: Inl
           current = id;
         }
         break;
-      case "htmlClose":
+      case "htmlClose": {
         flushText();
+        const top = stack[stack.length - 1];
+        if (top !== undefined && top.tag === node.tag) {
+          current = top.parent;
+          stack.pop();
+          break;
+        }
         for (let at = stack.length - 1; at >= 0; at--) {
           if ((stack[at] as { tag: string }).tag === node.tag) {
             current = (stack[at] as { parent: NodeId }).parent;
@@ -155,6 +161,7 @@ export function emitInlineNodes(target: HTMLTarget, parentId: NodeId, nodes: Inl
           }
         }
         break;
+      }
       case "br":
         flushText();
         target.appendEmpty(current, "br");
@@ -365,10 +372,9 @@ export class FragmentApplier {
   }
 
   #emitHtmlBlock(lines: string[]): void {
-    const raw = lines.join("\n");
+    const raw = lines.length === 1 ? (lines[0] as string) : lines.join("\n");
     const policy = this.#policy;
     const tokens = tokenizeHtml(raw, policy);
-    const allowedTags = policy.allowedTags;
     let suppressRaw: string | null = null;
     for (const token of tokens) {
       if (token.kind === "text") {
@@ -379,13 +385,13 @@ export class FragmentApplier {
       }
       if (token.kind === "open") {
         if (suppressRaw !== null) continue;
-        if (allowedTags !== null && !allowedTags.has(token.tag)) {
-          if (RAW_TEXT_TAGS.has(token.tag)) suppressRaw = token.tag;
+        if (!token.allowed) {
+          if (token.rawText) suppressRaw = token.tag;
           continue;
         }
         const attrs = token.attrs;
         const id = this.#target.appendEmpty(this.#parent(), token.tag, attrs ?? undefined);
-        if (!isVoidTag(token.tag)) this.#stack.push({ kind: "html", id, tag: token.tag });
+        if (!token.voidTag) this.#stack.push({ kind: "html", id, tag: token.tag });
         continue;
       }
       if (token.kind === "close") {
@@ -393,7 +399,7 @@ export class FragmentApplier {
           if (suppressRaw === token.tag) suppressRaw = null;
           continue;
         }
-        if (allowedTags !== null && !allowedTags.has(token.tag)) continue;
+        if (!token.allowed) continue;
         this.#closeHtmlTag(token.tag);
         continue;
       }

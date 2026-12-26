@@ -12,8 +12,6 @@ import {
 import {
   findRawTextClose,
   isRcdataTag,
-  isVoidTag,
-  RAW_TEXT_TAGS,
   scanInlineHtml,
   type ScannedHtml,
 } from "../html";
@@ -132,8 +130,16 @@ function nextInlineSpecial(
   let next = from;
   while (next < len && table[src.charCodeAt(next)] !== 1) next++;
   if (extendedHints && allowAutolinks) {
-    const auto = findExtendedUrlStart(src, from, next);
-    if (auto !== -1) next = auto;
+    const www = src.indexOf("www.", from);
+    let candidate = www !== -1 && www < next;
+    if (!candidate) {
+      const colon = src.indexOf("://", from);
+      candidate = colon !== -1 && colon < next;
+    }
+    if (candidate) {
+      const auto = findExtendedUrlStart(src, from, next);
+      if (auto !== -1) next = auto;
+    }
   }
   return next;
 }
@@ -580,7 +586,7 @@ class InlineParser {
         return close + 1;
       }
     }
-    const email = matchEmailAutolink(inner);
+    const email = inner.includes("@") ? matchEmailAutolink(inner) : null;
     if (email !== null && policy.allowsDestination(`mailto:${email}`)) {
       this.#out.push({
         kind: "link",
@@ -604,15 +610,13 @@ class InlineParser {
       return scanned.end;
     }
     if (token.kind === "close") {
-      if (policy.allowedTags === null || policy.allowedTags.has(token.tag)) {
-        this.#out.push({ kind: "htmlClose", tag: token.tag });
-      }
+      if (token.allowed) this.#out.push({ kind: "htmlClose", tag: token.tag });
       return scanned.end;
     }
     const tag = token.tag;
-    const allowed = policy.allowedTags === null || policy.allowedTags.has(tag);
-    if (RAW_TEXT_TAGS.has(tag)) {
-      const close = findRawTextClose(src, scanned.end, tag);
+    const allowed = token.allowed;
+    if (token.rawText) {
+      const close = findRawTextClose(src, scanned.end, tag, policy);
       if (close === null) {
         if (!allowed) return src.length;
         this.#out.push({
@@ -653,7 +657,7 @@ class InlineParser {
       kind: "htmlOpen",
       tag,
       attrs: token.attrs,
-      void: isVoidTag(tag),
+      void: token.voidTag,
     });
     return scanned.end;
   }

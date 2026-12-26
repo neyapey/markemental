@@ -8,7 +8,11 @@
  */
 
 import { decodeEntities, isAsciiLetterCp } from "./parser/text";
-import type { SanitizerAttrSet, SanitizerPolicy } from "./sanitizer";
+import {
+  matchTagInSource,
+  type SanitizerAttrSet,
+  type SanitizerPolicy,
+} from "./sanitizer";
 
 /**
  * A token produced from raw HTML source.
@@ -22,8 +26,11 @@ export type HtmlToken =
       tag: string;
       attrs: Record<string, string> | null;
       selfClosing: boolean;
+      allowed: boolean;
+      rawText: boolean;
+      voidTag: boolean;
     }
-  | { kind: "close"; tag: string }
+  | { kind: "close"; tag: string; allowed: boolean }
   | { kind: "comment" }
   | { kind: "pi" }
   | { kind: "declaration" }
@@ -39,19 +46,6 @@ export interface ScannedHtml {
   end: number;
 }
 
-/** Tags whose content is raw text or RCDATA in HTML parsing. */
-export const RAW_TEXT_TAGS = new Set([
-  "script",
-  "style",
-  "textarea",
-  "title",
-  "xmp",
-  "iframe",
-  "noembed",
-  "noframes",
-  "plaintext",
-]);
-
 const RCDATA_TAGS = new Set(["textarea", "title"]);
 
 /**
@@ -62,33 +56,6 @@ const RCDATA_TAGS = new Set(["textarea", "title"]);
  */
 export function isRcdataTag(tag: string): boolean {
   return RCDATA_TAGS.has(tag);
-}
-
-const VOID_TAGS = new Set([
-  "area",
-  "base",
-  "br",
-  "col",
-  "embed",
-  "hr",
-  "img",
-  "input",
-  "link",
-  "meta",
-  "param",
-  "source",
-  "track",
-  "wbr",
-]);
-
-/**
- * Whether an element is an HTML void element (never has children).
- *
- * @param tag - Lowercased tag name.
- * @returns True for HTML void tags.
- */
-export function isVoidTag(tag: string): boolean {
-  return VOID_TAGS.has(tag);
 }
 
 const HTML_BLOCK_TAGS = new Set([
@@ -184,8 +151,71 @@ function isAttrNameStart(cp: number): boolean {
   return ATTR_NAME_START_TABLE[cp] === 1;
 }
 
+function sourceEqualsLower(src: string, start: number, lower: string): boolean {
+  for (let k = 0; k < lower.length; k++) {
+    if ((src.charCodeAt(start + k) | 0x20) !== lower.charCodeAt(k)) return false;
+  }
+  return true;
+}
+
+function matchRawTextTag(src: string, start: number, end: number): string | null {
+  switch (end - start) {
+    case 3:
+      return sourceEqualsLower(src, start, "xmp") ? "xmp" : null;
+    case 5:
+      if (sourceEqualsLower(src, start, "style")) return "style";
+      return sourceEqualsLower(src, start, "title") ? "title" : null;
+    case 6:
+      if (sourceEqualsLower(src, start, "script")) return "script";
+      return sourceEqualsLower(src, start, "iframe") ? "iframe" : null;
+    case 7:
+      return sourceEqualsLower(src, start, "noembed") ? "noembed" : null;
+    case 8:
+      if (sourceEqualsLower(src, start, "textarea")) return "textarea";
+      return sourceEqualsLower(src, start, "noframes") ? "noframes" : null;
+    case 9:
+      return sourceEqualsLower(src, start, "plaintext") ? "plaintext" : null;
+    default:
+      return null;
+  }
+}
+
+function matchVoidTag(src: string, start: number, end: number): boolean {
+  switch (end - start) {
+    case 2:
+      if (sourceEqualsLower(src, start, "br")) return true;
+      return sourceEqualsLower(src, start, "hr");
+    case 3:
+      if (sourceEqualsLower(src, start, "img")) return true;
+      if (sourceEqualsLower(src, start, "col")) return true;
+      return sourceEqualsLower(src, start, "wbr");
+    case 4:
+      return (
+        sourceEqualsLower(src, start, "area") ||
+        sourceEqualsLower(src, start, "base") ||
+        sourceEqualsLower(src, start, "link") ||
+        sourceEqualsLower(src, start, "meta")
+      );
+    case 5:
+      return (
+        sourceEqualsLower(src, start, "embed") ||
+        sourceEqualsLower(src, start, "input") ||
+        sourceEqualsLower(src, start, "param") ||
+        sourceEqualsLower(src, start, "track")
+      );
+    case 6:
+      return sourceEqualsLower(src, start, "source");
+    default:
+      return false;
+  }
+}
+
 /** Scan a closing tag at `</`. */
-function scanCloseTag(src: string, i: number): ScannedHtml | null {
+function scanCloseTag(
+  src: string,
+  i: number,
+  policy: SanitizerPolicy | null = null,
+): ScannedHtml | null {
   const len = src.length;
   if (src.charCodeAt(i) !== 0x3c || src.charCodeAt(i + 1) !== 0x2f) return null;
   let j = i + 2;
@@ -193,16 +223,31 @@ function scanCloseTag(src: string, i: number): ScannedHtml | null {
   const start = j;
   let upper = false;
   j++;
-  while (j < len) {
+  for (;;) {
     const info = TAG_NAME_TABLE[src.charCodeAt(j)];
     if ((info & 1) === 0) break;
     if ((info & 2) !== 0) upper = true;
     j++;
   }
-  const tag = upper ? src.slice(start, j).toLowerCase() : src.slice(start, j);
-  while (j < len && isHtmlWs(src.charCodeAt(j))) j++;
+  const groups = policy === null ? null : policy.allowedTagGroups;
+  let tag: string;
+  let allowed: boolean;
+  if (groups === null) {
+    tag = upper ? src.slice(start, j).toLowerCase() : src.slice(start, j);
+    allowed = true;
+  } else {
+    const matched = matchTagInSource(groups, src, start, j);
+    if (matched !== null) {
+      tag = matched;
+      allowed = true;
+    } else {
+      tag = matchRawTextTag(src, start, j) ?? "";
+      allowed = false;
+    }
+  }
+  while (HTML_WS_TABLE[src.charCodeAt(j)] === 1) j++;
   if (src.charCodeAt(j) !== 0x3e) return null;
-  return { token: { kind: "close", tag }, end: j + 1 };
+  return { token: { kind: "close", tag, allowed }, end: j + 1 };
 }
 
 /**
@@ -227,14 +272,40 @@ function scanOpenTag(
   const nameStart = j;
   let tagUpper = false;
   j++;
-  while (j < len) {
+  for (;;) {
     const info = TAG_NAME_TABLE[src.charCodeAt(j)];
     if ((info & 1) === 0) break;
     if ((info & 2) !== 0) tagUpper = true;
     j++;
   }
-  const tag = tagUpper ? src.slice(nameStart, j).toLowerCase() : src.slice(nameStart, j);
-  const filter = policy !== null && policy.mode !== "bypass" ? policy : null;
+  const groups = policy === null ? null : policy.allowedTagGroups;
+  let tag: string;
+  let allowed: boolean;
+  let rawText: boolean;
+  let voidTag: boolean;
+  if (groups === null) {
+    const raw = matchRawTextTag(src, nameStart, j);
+    rawText = raw !== null;
+    tag = raw ?? (tagUpper ? src.slice(nameStart, j).toLowerCase() : src.slice(nameStart, j));
+    allowed = true;
+    voidTag = matchVoidTag(src, nameStart, j);
+  } else {
+    const matched = matchTagInSource(groups, src, nameStart, j);
+    if (matched !== null) {
+      tag = matched;
+      allowed = true;
+      rawText = matchRawTextTag(src, nameStart, j) !== null;
+      voidTag = matchVoidTag(src, nameStart, j);
+    } else {
+      const raw = matchRawTextTag(src, nameStart, j);
+      tag = raw ?? "";
+      allowed = false;
+      rawText = raw !== null;
+      voidTag = false;
+    }
+  }
+  const filter = policy !== null && policy.mode !== "bypass" && allowed ? policy : null;
+  const gatherAttrs = collectAttrs && allowed;
   const attrMap = filter === null ? null : filter.allowedAttrs;
   let attrs: Record<string, string> | null = null;
   let seen: string[] | null = null;
@@ -243,16 +314,22 @@ function scanOpenTag(
   let attrAllowLoaded = false;
   for (;;) {
     const wsStart = j;
-    while (j < len && isHtmlWs(src.charCodeAt(j))) j++;
+    while (HTML_WS_TABLE[src.charCodeAt(j)] === 1) j++;
     const hadWs = j > wsStart;
     if (j >= len) return null;
     const cp = src.charCodeAt(j);
     if (cp === 0x3e) {
-      return { token: { kind: "open", tag, attrs, selfClosing: false }, end: j + 1 };
+      return {
+        token: { kind: "open", tag, attrs, selfClosing: false, allowed, rawText, voidTag },
+        end: j + 1,
+      };
     }
     if (cp === 0x2f) {
       if (src.charCodeAt(j + 1) === 0x3e) {
-        return { token: { kind: "open", tag, attrs, selfClosing: true }, end: j + 2 };
+        return {
+          token: { kind: "open", tag, attrs, selfClosing: true, allowed, rawText, voidTag },
+          end: j + 2,
+        };
       }
       return null;
     }
@@ -260,16 +337,16 @@ function scanOpenTag(
     const attrStart = j;
     let attrUpper = false;
     j++;
-    while (j < len) {
+    for (;;) {
       const info = ATTR_NAME_TABLE[src.charCodeAt(j)];
       if ((info & ATTR_CHAR) === 0) break;
       if ((info & ATTR_UPPER) !== 0) attrUpper = true;
       j++;
     }
     let name = "";
-    let keep = collectAttrs;
+    let keep = gatherAttrs;
     let duplicate = false;
-    if (collectAttrs) {
+    if (gatherAttrs) {
       if (filter === null) {
         name = attrUpper ? src.slice(attrStart, j).toLowerCase() : src.slice(attrStart, j);
         if (seen !== null) {
@@ -334,12 +411,12 @@ function scanOpenTag(
       }
     }
     const afterName = j;
-    while (j < len && isHtmlWs(src.charCodeAt(j))) j++;
+    while (HTML_WS_TABLE[src.charCodeAt(j)] === 1) j++;
     let valueStart = -1;
     let valueEnd = -1;
     if (src.charCodeAt(j) === 0x3d) {
       j++;
-      while (j < len && isHtmlWs(src.charCodeAt(j))) j++;
+      while (HTML_WS_TABLE[src.charCodeAt(j)] === 1) j++;
       if (j >= len) return null;
       const quote = src.charCodeAt(j);
       if (quote === 0x22 || quote === 0x27) {
@@ -449,7 +526,7 @@ export function scanInlineHtml(
     return scanDeclaration(src, i);
   }
   if (next === 0x3f) return scanPi(src, i);
-  if (next === 0x2f) return scanCloseTag(src, i);
+  if (next === 0x2f) return scanCloseTag(src, i, policy);
   if (next === 0x20 || next === 0x09 || next === 0x0a || next === 0x0d) return null;
   return scanOpenTag(src, i, policy);
 }
@@ -467,6 +544,35 @@ function wordEndsAt(src: string, at: number, lower: string): boolean {
   if (!startsWithIgnoreCase(src, at, lower)) return false;
   const next = src.charCodeAt(at + lower.length);
   return isHtmlWs(next) || next === 0x3e || Number.isNaN(next);
+}
+
+function hasTrailingAfterOpenTag(line: string, offset: number): boolean {
+  const len = line.length;
+  let k = offset + 1;
+  for (;;) {
+    const gt = line.indexOf(">", k);
+    if (gt === -1) return false;
+    const dq = line.indexOf('"', k);
+    const sq = line.indexOf("'", k);
+    let qEnd = -1;
+    if (dq !== -1 && dq < gt && (sq === -1 || dq < sq)) {
+      qEnd = line.indexOf('"', dq + 1);
+    } else if (sq !== -1 && sq < gt) {
+      qEnd = line.indexOf("'", sq + 1);
+    }
+    if (qEnd === -1) {
+      if (dq !== -1 && dq < gt) return false;
+      if (sq !== -1 && sq < gt) return false;
+      let t = gt + 1;
+      while (t < len) {
+        const c = line.charCodeAt(t);
+        if (c !== 0x20 && c !== 0x09) return true;
+        t++;
+      }
+      return false;
+    }
+    k = qEnd + 1;
+  }
 }
 
 /**
@@ -517,6 +623,7 @@ export function matchHtmlBlockStart(
     return 6;
   }
   if (paragraphOpen) return null;
+  if (!close && hasTrailingAfterOpenTag(line, offset)) return null;
   const scanned = close ? scanCloseTag(line, offset) : scanOpenTag(line, offset, null, false);
   if (scanned === null) return null;
   const token = scanned.token;
@@ -593,9 +700,15 @@ interface RawTextClose {
  * @param src - Source text.
  * @param from - Offset where raw text starts.
  * @param tag - Lowercased raw-text tag name.
- * @returns The content end and closing tag start, or null when unclosed.
+ * @param policy - Active sanitizer policy, when known.
+ * @returns The content end and closing token, or null when unclosed.
  */
-export function findRawTextClose(src: string, from: number, tag: string): RawTextClose | null {
+export function findRawTextClose(
+  src: string,
+  from: number,
+  tag: string,
+  policy: SanitizerPolicy | null = null,
+): RawTextClose | null {
   if (tag === "plaintext") return null;
   const tagLength = tag.length;
   let at = from;
@@ -616,7 +729,7 @@ export function findRawTextClose(src: string, from: number, tag: string): RawTex
     if (sameTag) {
       const after = src.charCodeAt(found + 2 + tagLength);
       if (isHtmlWs(after) || after === 0x3e || after === 0x2f) {
-        const closing = scanCloseTag(src, found);
+        const closing = scanCloseTag(src, found, policy);
         if (closing !== null) return { contentEnd: found, closing };
       }
     }
@@ -661,8 +774,8 @@ export function tokenizeHtml(raw: string, policy: SanitizerPolicy): HtmlToken[] 
     const token = scanned.token;
     tokens.push(token);
     i = scanned.end;
-    if (token.kind === "open" && RAW_TEXT_TAGS.has(token.tag)) {
-      const close = findRawTextClose(raw, i, token.tag);
+    if (token.kind === "open" && token.rawText) {
+      const close = findRawTextClose(raw, i, token.tag, policy);
       if (close === null) {
         const text = raw.slice(i);
         if (text.length > 0) {

@@ -99,6 +99,27 @@ describe("default sanitize mode", () => {
       '<p>&lt;a h*#ref="hi"&gt;</p>',
     );
   });
+
+  it("normalizes tag and attribute case and keeps the first duplicate attribute", async () => {
+    await expect(
+      renderCommonMark(
+        '<A HREF="https://x.y" HREF="https://z.w" TITLE="first" TITLE="second">x</A>\n',
+      ),
+    ).resolves.toBe('<p><a title="first" href="https://x.y">x</a></p>');
+    await expect(renderCommonMark('<IMG SRC="/a.png" ALT="a">\n')).resolves.toBe(
+      '<img alt="a" src="/a.png">',
+    );
+    await expect(renderCommonMark("<SCRIPT>alert(1)</SCRIPT>\n")).resolves.toBe("");
+  });
+
+  it("classifies HTML blocks correctly when a quoted attribute contains >", async () => {
+    await expect(renderCommonMark('<a title="x > y">\n')).resolves.toBe(
+      '<a title="x > y"></a>',
+    );
+    await expect(renderCommonMark('<a title="x > y">tail</a>\n')).resolves.toBe(
+      '<p><a title="x > y">tail</a></p>',
+    );
+  });
 });
 
 describe("allow configuration", () => {
