@@ -2,7 +2,8 @@ import { HTMLTarget } from "../api/target";
 import { MarkdownRenderer } from "../api/renderer";
 import { GFMState } from "./internal/parser-state";
 import { FragmentApplier } from "./internal/render-shared";
-import type { CommonMarkRendererConfig } from "./commonmark";
+import { createSanitizerPolicy, type SanitizerPolicy } from "./internal/sanitizer";
+import type { SanitizerConfig } from "./sanitizer";
 
 /**
  * Renderer for GitHub Flavored Markdown.
@@ -20,6 +21,7 @@ import type { CommonMarkRendererConfig } from "./commonmark";
 export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
   #target: HTMLTarget;
   #config: GFMRendererConfig;
+  #policy: SanitizerPolicy;
   #state: GFMState;
   #apply: FragmentApplier;
 
@@ -31,8 +33,17 @@ export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
   constructor(target: HTMLTarget, config: GFMRendererConfig = {}) {
     this.#target = target;
     this.#config = config;
-    this.#apply = new FragmentApplier(target, true, (label) => this.#state.getRef(label));
-    this.#state = new GFMState((fragment) => this.#apply.apply(fragment));
+    this.#policy = createSanitizerPolicy(config.sanitizer, true);
+    this.#apply = new FragmentApplier(
+      target,
+      true,
+      (label) => this.#state.getRef(label),
+      this.#policy,
+    );
+    this.#state = new GFMState(
+      (fragment) => this.#apply.apply(fragment),
+      () => this.#policy.mode,
+    );
   }
 
   /**
@@ -45,7 +56,7 @@ export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
   /**
    * Config applying to subsequent commits.
    */
-  get config(): CommonMarkRendererConfig {
+  get config(): GFMRendererConfig {
     return this.#config;
   }
 
@@ -87,6 +98,8 @@ export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
    */
   setConfig(config: GFMRendererConfig): void {
     this.#config = config;
+    this.#policy = createSanitizerPolicy(config.sanitizer, true);
+    this.#apply.setSanitizer(this.#policy);
   }
 }
 
@@ -95,4 +108,7 @@ export class GFMRenderer implements MarkdownRenderer<GFMRendererConfig> {
  *
  * @public
  */
-export type GFMRendererConfig = CommonMarkRendererConfig;
+export interface GFMRendererConfig {
+  /** Raw HTML and URL sanitization options. */
+  sanitizer?: SanitizerConfig;
+}

@@ -15,27 +15,28 @@ interface SpecExample {
 const EXAMPLES = specExamples as SpecExample[];
 
 /**
- * Spec examples pinned as known deviations. Every one involves raw HTML,
- * which the CommonMark renderer escapes instead of passing through
- * (SPEC.md §7.7). The suite fails if a pinned example starts matching, so
- * this list shrinks as raw HTML support lands instead of going stale.
+ * Spec examples pinned as known deviations from the CommonMark 0.31.2
+ * expected output under the default sanitizer: unallowed raw HTML tags or
+ * attributes are stripped, disallowed tag content is dropped, comments and
+ * processing instructions are unrepresentable in the element target, or the
+ * control tag is not a markdown tag. The suite fails if a pinned example
+ * starts matching, so this list shrinks as support lands.
  */
-const PINS = new Set<number>();
-for (let n = 148; n <= 191; n++) PINS.add(n);
-for (const n of [
-  21, 31, 201, 308, 309, 344, 475, 476, 477, 491, 494, 524, 536, 613, 614, 615, 616, 617, 623,
-  625, 626, 627, 628, 629, 630, 631, 642, 643,
-]) {
-  PINS.add(n);
-}
+const PINS = new Set<number>([
+  21, 31, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 163, 164, 165,
+  166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184,
+  185, 186, 188, 189, 190, 191, 201, 308, 309, 491, 494, 524, 536, 613, 614, 615, 616, 617, 625,
+  626, 629,
+]);
 
 /**
- * Spec examples pinned for link destinations outside the allowlist
- * (`http:`, `https:`, `mailto:`, schemeless paths): exotic autolink
- * schemes stay literal until the sanitizer supports them (SPEC.md §7.7).
+ * Spec examples pinned for schemes outside the sanitizer allowlist
+ * (`http:`, `https:`, `mailto:`, `tel`, `sms`, `ftp:`, `ftps:`, `irc:`,
+ * `ircs:`, `xmpp:`, `matrix:`, `magnet:`, `webcal:`, schemeless paths):
+ * other schemes stay literal under the default sanitizer (SPEC.md §7.7).
  * Shrinks the same way as PINS.
  */
-const SCHEME_PINS = new Set<number>([596, 598, 599, 601]);
+const SCHEME_PINS = new Set<number>([598, 599, 601]);
 
 async function render(input: string, chunks: string[]): Promise<Element> {
   const { document } = parseHTML("<div></div>");

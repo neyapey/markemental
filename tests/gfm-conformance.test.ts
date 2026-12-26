@@ -15,26 +15,24 @@ interface SpecExample {
 const EXAMPLES = specExamples as SpecExample[];
 
 /**
- * GFM spec examples pinned as known deviations. Raw HTML is escaped rather
- * than passed through (SPEC.md §7.7), so raw HTML blocks, inline HTML, the
- * disallowed-tag filter, and HTML separators keep escaping. The suite fails
- * if a pinned example starts matching, so this list shrinks as support lands.
+ * GFM 0.29 spec examples pinned as known deviations from expected output
+ * under the default sanitizer: unallowed raw HTML tags or attributes are
+ * stripped, disallowed tag content is dropped, comments and processing
+ * instructions are unrepresentable in the element target, or GFM's
+ * disallowed-tag filter differs. The suite fails if a pinned example starts
+ * matching, so this list shrinks as support lands.
  */
-const HTML_PINS = new Set<number>();
-for (let n = 118; n <= 160; n++) HTML_PINS.add(n);
-for (const n of [
-  170, 288, 289, 317, 327, 354, 484, 485, 486, 501, 504, 533, 545,
-  636, 637, 638, 639, 640, 646, 648, 651, 652, 653, 654, 655, 657, 667, 668,
-]) {
-  HTML_PINS.add(n);
-}
+const HTML_PINS = new Set<number>([
+  118, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 131, 133, 134, 135, 139, 140, 141, 142,
+  143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 157, 158, 170, 288, 289, 317,
+  327, 501, 504, 533, 545, 636, 637, 638, 639, 640, 648, 653, 657,
+]);
 
 /**
- * Spec examples pinned for link destinations outside the GFM allowlist
- * (`http:`, `https:`, `mailto:`, `xmpp:`, schemeless paths): other autolink
- * schemes stay literal until the sanitizer supports them (SPEC.md §7.7).
+ * Spec examples pinned for schemes outside the sanitizer allowlist: other
+ * autolink schemes stay literal under the default sanitizer (SPEC.md §7.7).
  */
-const SCHEME_PINS = new Set<number>([605, 607, 608, 610]);
+const SCHEME_PINS = new Set<number>([607, 608, 610]);
 
 /**
  * CommonMark autolink examples whose expected output predates the GFM

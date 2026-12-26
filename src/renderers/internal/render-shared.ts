@@ -1,6 +1,8 @@
 import { HTMLTarget, NodeId } from "../../api/target";
 import { Block } from "./block";
 import type { ParseFragment } from "./fragments";
+import { filterHtmlAttrs, isVoidTag, RAW_TEXT_TAGS, tokenizeHtml } from "./html";
+import type { SanitizerPolicy } from "./sanitizer";
 import {
   decodeEscapesAndEntities,
   parseInlineLines,
@@ -31,7 +33,13 @@ interface ItemFrame {
   ancestors: NodeId[];
 }
 
-type Frame = QuoteFrame | ListFrame | ItemFrame;
+interface HtmlFrame {
+  kind: "html";
+  id: NodeId;
+  tag: string;
+}
+
+type Frame = QuoteFrame | ListFrame | ItemFrame | HtmlFrame;
 
 interface RetainedBlock {
   id: NodeId;
@@ -73,77 +81,90 @@ function taskCheckboxAttrs(checked: boolean): Record<string, string> {
  * @internal
  */
 export function emitInlineNodes(target: HTMLTarget, parentId: NodeId, nodes: InlineNode[]): void {
+  let current = parentId;
   let text = "";
+  const stack: Array<{ tag: string; id: NodeId; parent: NodeId }> = [];
+  const flushText = (): void => {
+    if (text !== "") {
+      target.appendText(current, text);
+      text = "";
+    }
+  };
   for (const node of nodes) {
     switch (node.kind) {
       case "text":
         text += node.text;
         break;
       case "code":
-        if (text !== "") {
-          target.appendText(parentId, text);
-          text = "";
-        }
-        target.append(parentId, "code", node.text);
+        flushText();
+        target.append(current, "code", node.text);
         break;
       case "em":
       case "strong":
       case "del": {
-        if (text !== "") {
-          target.appendText(parentId, text);
-          text = "";
-        }
+        flushText();
         const tag = node.kind === "em" ? "em" : node.kind === "strong" ? "strong" : "del";
         const only = node.children.length === 1 ? (node.children[0] as InlineNode) : undefined;
         if (only !== undefined && only.kind === "text") {
-          target.append(parentId, tag, only.text);
+          target.append(current, tag, only.text);
         } else {
-          emitInlineNodes(target, target.appendEmpty(parentId, tag), node.children);
+          emitInlineNodes(target, target.appendEmpty(current, tag), node.children);
         }
         break;
       }
       case "link": {
-        if (text !== "") {
-          target.appendText(parentId, text);
-          text = "";
-        }
+        flushText();
         const attrs: Record<string, string> =
           node.title === null ? { href: node.dest } : { href: node.dest, title: node.title };
         const only = node.children.length === 1 ? (node.children[0] as InlineNode) : undefined;
         if (only !== undefined && only.kind === "text") {
-          target.append(parentId, "a", only.text, attrs);
+          target.append(current, "a", only.text, attrs);
         } else {
-          const anchor = target.appendEmpty(parentId, "a", attrs);
+          const anchor = target.appendEmpty(current, "a", attrs);
           emitInlineNodes(target, anchor, node.children);
         }
         break;
       }
       case "image":
-        if (text !== "") {
-          target.appendText(parentId, text);
-          text = "";
-        }
+        flushText();
         target.appendEmpty(
-          parentId,
+          current,
           "img",
           node.title === null
             ? { src: node.dest, alt: node.alt }
             : { src: node.dest, alt: node.alt, title: node.title },
         );
         break;
-      case "br":
-        if (text !== "") {
-          target.appendText(parentId, text);
-          text = "";
+      case "htmlOpen":
+        flushText();
+        if (node.void) {
+          target.appendEmpty(current, node.tag, node.attrs ?? undefined);
+        } else {
+          const id = target.appendEmpty(current, node.tag, node.attrs ?? undefined);
+          stack.push({ tag: node.tag, id, parent: current });
+          current = id;
         }
-        target.appendEmpty(parentId, "br");
+        break;
+      case "htmlClose":
+        flushText();
+        for (let at = stack.length - 1; at >= 0; at--) {
+          if ((stack[at] as { tag: string }).tag === node.tag) {
+            current = (stack[at] as { parent: NodeId }).parent;
+            stack.length = at;
+            break;
+          }
+        }
+        break;
+      case "br":
+        flushText();
+        target.appendEmpty(current, "br");
         break;
       case "softbreak":
         text += "\n";
         break;
     }
   }
-  if (text !== "") target.appendText(parentId, text);
+  flushText();
 }
 
 /**
@@ -160,6 +181,7 @@ export function emitInlineNodes(target: HTMLTarget, parentId: NodeId, nodes: Inl
  */
 export class FragmentApplier {
   #target: HTMLTarget;
+  #policy: SanitizerPolicy;
   #inlineBreaks: InlineOptions;
   #inlineNoBreaks: InlineOptions;
   #stack: Frame[] = [];
@@ -173,15 +195,29 @@ export class FragmentApplier {
    * @param target - Destination for committed output.
    * @param gfm - Enable GFM-only inlines.
    * @param resolveRef - Reference lookup against the parser state.
+   * @param policy - Active sanitizer policy.
    */
   constructor(
     target: HTMLTarget,
     gfm: boolean,
     resolveRef: (label: string) => InlineReference | null,
+    policy: SanitizerPolicy,
   ) {
     this.#target = target;
-    this.#inlineBreaks = { gfm, hardBreaks: true, resolveRef };
-    this.#inlineNoBreaks = { gfm, hardBreaks: false, resolveRef };
+    this.#policy = policy;
+    this.#inlineBreaks = { gfm, hardBreaks: true, resolveRef, sanitizer: policy };
+    this.#inlineNoBreaks = { gfm, hardBreaks: false, resolveRef, sanitizer: policy };
+  }
+
+  /**
+   * Replace the active sanitizer policy for subsequent commits.
+   *
+   * @param policy - New normalized policy.
+   */
+  setSanitizer(policy: SanitizerPolicy): void {
+    this.#policy = policy;
+    this.#inlineBreaks.sanitizer = policy;
+    this.#inlineNoBreaks.sanitizer = policy;
   }
 
   /**
@@ -279,6 +315,7 @@ export class FragmentApplier {
   }
 
   #applyEnd(kind: "itemEnd" | "listEnd" | "quoteEnd"): void {
+    this.#popHtmlFrames();
     const frame = this.#stack.pop() as Frame;
     if (kind === "itemEnd") {
       this.#openItems--;
@@ -295,9 +332,71 @@ export class FragmentApplier {
   #parent(): NodeId | null {
     for (let at = this.#stack.length - 1; at >= 0; at--) {
       const frame = this.#stack[at] as Frame;
-      if (frame.kind === "item" || frame.kind === "quote") return frame.id;
+      if (frame.kind === "item" || frame.kind === "quote" || frame.kind === "html") {
+        return frame.id;
+      }
     }
     return null;
+  }
+
+  #popHtmlFrames(): void {
+    while (this.#stack.length > 0 && (this.#stack[this.#stack.length - 1] as Frame).kind === "html") {
+      this.#stack.pop();
+    }
+  }
+
+  #popHtmlAbove(index: number): void {
+    while (this.#stack.length - 1 > index) {
+      const top = this.#stack[this.#stack.length - 1] as Frame;
+      if (top.kind !== "html") break;
+      this.#stack.pop();
+    }
+  }
+
+  #closeHtmlTag(tag: string): void {
+    for (let at = this.#stack.length - 1; at >= 0; at--) {
+      const frame = this.#stack[at] as Frame;
+      if (frame.kind !== "html") return;
+      if (frame.tag === tag) {
+        this.#stack.length = at;
+        return;
+      }
+    }
+  }
+
+  #emitHtmlBlock(lines: string[]): void {
+    const raw = lines.join("\n");
+    const policy = this.#policy;
+    const tokens = tokenizeHtml(raw, policy.gfm);
+    let suppressRaw: string | null = null;
+    for (const token of tokens) {
+      if (token.kind === "text") {
+        if (suppressRaw === null && token.text.length > 0) {
+          this.#target.appendText(this.#parent(), token.text);
+        }
+        continue;
+      }
+      if (token.kind === "open") {
+        if (suppressRaw !== null) continue;
+        if (!policy.allowsTag(token.tag)) {
+          if (RAW_TEXT_TAGS.has(token.tag)) suppressRaw = token.tag;
+          continue;
+        }
+        const attrs = filterHtmlAttrs(policy, token.tag, token.attrs);
+        const id = this.#target.appendEmpty(this.#parent(), token.tag, attrs ?? undefined);
+        if (!isVoidTag(token.tag)) this.#stack.push({ kind: "html", id, tag: token.tag });
+        continue;
+      }
+      if (token.kind === "close") {
+        if (suppressRaw !== null) {
+          if (suppressRaw === token.tag) suppressRaw = null;
+          continue;
+        }
+        if (!policy.allowsTag(token.tag)) continue;
+        this.#closeHtmlTag(token.tag);
+        continue;
+      }
+    }
   }
 
   #ancestorItems(): NodeId[] {
@@ -314,8 +413,12 @@ export class FragmentApplier {
     let parent: NodeId | null;
     if (bare) parent = (top as ItemFrame).id;
     else if (top === undefined) parent = null;
-    else if (top.kind === "item" || top.kind === "quote") parent = top.id;
+    else if (top.kind === "item" || top.kind === "quote" || top.kind === "html") parent = top.id;
     else parent = this.#parent();
+    if (block.kind === "html") {
+      this.#emitHtmlBlock(block.lines);
+      return;
+    }
     if (block.kind === "rule") {
       this.#target.appendEmpty(parent, "hr");
       return;
@@ -393,7 +496,17 @@ export class FragmentApplier {
   #applyLoose(fragment: ParseFragment): void {
     // A sibling flip arrives after its item closed, with the flipping list
     // itself on top; a new-block flip arrives with the open item on top.
-    const top = this.#stack[this.#stack.length - 1];
+    let top: Frame | undefined = this.#stack[this.#stack.length - 1];
+    if (top !== undefined && top.kind === "html") {
+      top = undefined;
+      for (let at = this.#stack.length - 2; at >= 0; at--) {
+        const frame = this.#stack[at] as Frame;
+        if (frame.kind !== "html") {
+          top = frame;
+          break;
+        }
+      }
+    }
     if (top === undefined || top.kind === "quote") return;
     const list = top.kind === "item" ? top.list : top;
     // Ancestors journal the flip so their replays reproduce it; the
@@ -415,6 +528,8 @@ export class FragmentApplier {
   }
 
   #replayOpenItem(item: ItemFrame): void {
+    const itemIndex = this.#stack.indexOf(item);
+    if (itemIndex >= 0) this.#popHtmlAbove(itemIndex);
     this.#discardSubtree(item.id);
     const journal = item.journal;
     item.journal = [];
@@ -427,6 +542,8 @@ export class FragmentApplier {
   }
 
   #replayItem(item: ItemFrame): void {
+    const itemIndex = this.#stack.indexOf(item);
+    if (itemIndex >= 0) this.#popHtmlAbove(itemIndex);
     this.#discardSubtree(item.id);
     const journal = item.journal;
     item.journal = [];

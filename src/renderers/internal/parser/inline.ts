@@ -1,4 +1,5 @@
 import {
+  decodeEntities,
   isAsciiLetterCp,
   isAsciiPunctCp,
   isDigitCp,
@@ -8,7 +9,16 @@ import {
   normalizeLabel,
   prevCodePoint,
 } from "./text";
-import { isAllowedUrl, sanitizeUrl } from "../sanitizer";
+import {
+  filterHtmlAttrs,
+  findRawTextClose,
+  isRcdataTag,
+  isVoidTag,
+  RAW_TEXT_TAGS,
+  scanInlineHtml,
+  type ScannedHtml,
+} from "../html";
+import type { SanitizerPolicy } from "../sanitizer";
 import {
   findExtendedUrlStart,
   hasExtendedAutolinkHint,
@@ -33,6 +43,8 @@ export type InlineNode =
   | { kind: "del"; children: InlineNode[] }
   | { kind: "link"; dest: string; title: string | null; children: InlineNode[] }
   | { kind: "image"; dest: string; title: string | null; alt: string }
+  | { kind: "htmlOpen"; tag: string; attrs: Record<string, string> | null; void: boolean }
+  | { kind: "htmlClose"; tag: string }
   | { kind: "br" }
   | { kind: "softbreak" };
 
@@ -61,6 +73,8 @@ export interface InlineOptions {
   hardBreaks: boolean;
   /** Look up a normalized reference label; null when undefined. */
   resolveRef: (label: string) => InlineReference | null;
+  /** Active sanitizer policy for raw HTML and destinations. */
+  sanitizer: SanitizerPolicy;
 }
 
 /**
@@ -198,7 +212,7 @@ function consolidateText(nodes: InlineNode[]): void {
   }
 }
 
-function applyEmailAutolinks(nodes: InlineNode[]): void {
+function applyEmailAutolinks(nodes: InlineNode[], policy: SanitizerPolicy): void {
   let i = 0;
   while (i < nodes.length) {
     const node = nodes[i] as InlineNode;
@@ -207,7 +221,7 @@ function applyEmailAutolinks(nodes: InlineNode[]): void {
       if (segments !== null) {
         const replacement: InlineNode[] = segments.map((segment) => {
           if (segment.kind === "text") return { kind: "text", text: segment.text };
-          if (!isAllowedUrl(segment.dest, true)) return { kind: "text", text: segment.label };
+          if (!policy.allowsDestination(segment.dest)) return { kind: "text", text: segment.label };
           return {
             kind: "link",
             dest: segment.dest,
@@ -220,7 +234,7 @@ function applyEmailAutolinks(nodes: InlineNode[]): void {
         continue;
       }
     } else if (node.kind === "em" || node.kind === "strong" || node.kind === "del") {
-      applyEmailAutolinks(node.children);
+      applyEmailAutolinks(node.children, policy);
     }
     i++;
   }
@@ -243,6 +257,9 @@ function plainText(nodes: InlineNode[]): string {
         break;
       case "image":
         out += node.alt;
+        break;
+      case "htmlOpen":
+      case "htmlClose":
         break;
       case "br":
       case "softbreak":
@@ -287,7 +304,7 @@ class InlineParser {
     processEmphasis(this.#out, this.#delims);
     if (this.#options.gfm && this.#src.includes("@")) {
       consolidateText(this.#out);
-      applyEmailAutolinks(this.#out);
+      applyEmailAutolinks(this.#out, this.#options.sanitizer);
     }
     return {
       nodes: this.#out,
@@ -304,7 +321,7 @@ class InlineParser {
       (code === 119 || code === 72 || code === 104)
     ) {
       const auto = matchExtendedUrlAutolink(src, i);
-      if (auto !== null && isAllowedUrl(auto.dest, this.#options.gfm)) {
+      if (auto !== null && this.#options.sanitizer.allowsDestination(auto.dest)) {
         this.#out.push({
           kind: "link",
           dest: auto.dest,
@@ -538,7 +555,7 @@ class InlineParser {
     const children = this.#out.splice(top.outIndex);
     const inner = this.#delims.splice(top.delimCount);
     processEmphasis(children, inner);
-    const dest = sanitizeUrl(rawDest, this.#options.gfm);
+    const dest = this.#options.sanitizer.sanitizeLinkDest(rawDest);
     if (dest === null) {
       // Disallowed destinations stay literal: links keep their children
       // without the anchor; images keep their alt text. Outer brackets
@@ -560,6 +577,11 @@ class InlineParser {
   }
 
   #angle(i: number): number {
+    const policy = this.#options.sanitizer;
+    if (policy.mode !== "escape") {
+      const scanned = scanInlineHtml(this.#src, i, this.#options.gfm);
+      if (scanned !== null) return this.#htmlToken(scanned);
+    }
     const close = this.#src.indexOf(">", i + 1);
     if (close === -1) {
       this.#pushText("<");
@@ -568,14 +590,14 @@ class InlineParser {
     const inner = this.#src.slice(i + 1, close);
     const uri = matchUriAutolink(inner);
     if (uri !== null) {
-      const dest = sanitizeUrl(uri, this.#options.gfm);
+      const dest = policy.sanitizeLinkDest(uri);
       if (dest !== null) {
         this.#out.push({ kind: "link", dest, title: null, children: [{ kind: "text", text: uri }] });
         return close + 1;
       }
     }
     const email = matchEmailAutolink(inner);
-    if (email !== null && isAllowedUrl(`mailto:${email}`, this.#options.gfm)) {
+    if (email !== null && policy.allowsDestination(`mailto:${email}`)) {
       this.#out.push({
         kind: "link",
         dest: `mailto:${email}`,
@@ -584,11 +606,71 @@ class InlineParser {
       });
       return close + 1;
     }
-    // Raw HTML is not recognized: anything else stays literal and the
-    // inside rescans as normal inline content.
-    // TODO(sanitizer): recognize and filter raw HTML tags here.
+    // Anything else stays literal and the inside rescans as inline content.
     this.#pushText("<");
     return i + 1;
+  }
+
+  #htmlToken(scanned: ScannedHtml): number {
+    const policy = this.#options.sanitizer;
+    const token = scanned.token;
+    const src = this.#src;
+    if (token.kind === "text") return scanned.end;
+    if (token.kind === "comment" || token.kind === "pi" || token.kind === "declaration" || token.kind === "cdata") {
+      return scanned.end;
+    }
+    if (token.kind === "close") {
+      if (policy.allowsTag(token.tag)) this.#out.push({ kind: "htmlClose", tag: token.tag });
+      return scanned.end;
+    }
+    const tag = token.tag;
+    const allowed = policy.allowsTag(tag);
+    if (RAW_TEXT_TAGS.has(tag)) {
+      const close = findRawTextClose(src, scanned.end, tag);
+      if (close === null) {
+        if (!allowed) return src.length;
+        this.#out.push({
+          kind: "htmlOpen",
+          tag,
+          attrs: filterHtmlAttrs(policy, tag, token.attrs),
+          void: false,
+        });
+        const content = src.slice(scanned.end);
+        if (content.length > 0) {
+          this.#out.push({
+            kind: "text",
+            text: isRcdataTag(tag) ? decodeEntities(content) : content,
+          });
+        }
+        return src.length;
+      }
+      const closing = scanInlineHtml(src, close.tagStart, this.#options.gfm);
+      const end = closing === null ? close.tagStart + tag.length + 2 : closing.end;
+      if (!allowed) return end;
+      this.#out.push({
+        kind: "htmlOpen",
+        tag,
+        attrs: filterHtmlAttrs(policy, tag, token.attrs),
+        void: false,
+      });
+      const content = src.slice(scanned.end, close.contentEnd);
+      if (content.length > 0) {
+        this.#out.push({
+          kind: "text",
+          text: isRcdataTag(tag) ? decodeEntities(content) : content,
+        });
+      }
+      this.#out.push({ kind: "htmlClose", tag });
+      return end;
+    }
+    if (!allowed) return scanned.end;
+    this.#out.push({
+      kind: "htmlOpen",
+      tag,
+      attrs: filterHtmlAttrs(policy, tag, token.attrs),
+      void: isVoidTag(tag),
+    });
+    return scanned.end;
   }
 
   #entity(i: number): number {

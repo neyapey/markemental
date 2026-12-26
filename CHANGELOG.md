@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Integrated sanitizer: raw HTML blocks (CommonMark types 1–7) and inline raw HTML are tokenized and filtered during parsing, with no separate sanitizer pass. Tags and attributes the markdown renderers emit are always allowed; other tags and attributes are opt-in through `sanitizer.allow`, with per-tag attribute whitelists and a `"*"` key whose attributes are allowed on every allowed tag. Raw-text tags such as `script` and `style` drop their content when disallowed, and comments, processing instructions, declarations, and CDATA are dropped.
+- `CommonMarkRendererConfig` and `GFMRendererConfig` are now independent config interfaces, each carrying `sanitizer?: { mode?: "sanitize" | "escape" | "bypass"; allow?: Record<string, readonly string[] | true> }`. Exported `SanitizerConfig`, `SanitizerMode`, and `SanitizerAllow` types.
+- Sanitizer test suite covering default sanitization, opt-in allowlists, URL scheme filtering/obfuscation, HTML block types, all three modes, GFM defaults, `setConfig` switching, holdback, and chunking invariance.
+
+### Changed
+
+- **BREAKING:** Default renderer behavior is now `sanitize` mode. Raw HTML is parsed and filtered instead of being escaped as literal text; raw HTML tags outside the markdown defaults are stripped, unallowed attributes are dropped, and disallowed raw-text content is dropped. Use `sanitizer: { mode: "escape" }` to restore the previous literal-HTML behavior.
+- **BREAKING:** In `sanitize` mode, link and image destinations (and raw HTML URL attributes) use a safe-scheme allowlist: `http:`, `https:`, `mailto:`, `tel:`, `sms:`, `ftp:`, `ftps:`, `irc:`, `ircs:`, `xmpp:`, `matrix:`, `magnet:`, `webcal:`, plus schemeless paths, queries, and fragments. `escape` keeps the previous allowlist; `bypass` skips scheme checks.
+- CommonMark and GFM conformance suites: raw-HTML and scheme examples that now match CommonMark 0.31.2 / GFM 0.29 behavior were unpinned.
+
 ## [0.8.1] - 2026-12-25
 
 ### Changed

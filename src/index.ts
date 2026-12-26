@@ -28,6 +28,7 @@ export { appendMany, escapeHTML } from "./targets/utils";
 // Built-in renderers, one per flavor.
 export { GFMRenderer, type GFMRendererConfig } from "./renderers/gfm";
 export { CommonMarkRenderer, type CommonMarkRendererConfig } from "./renderers/commonmark";
+export type { SanitizerAllow, SanitizerConfig, SanitizerMode } from "./renderers/sanitizer";
 
 // One-call stream factories wiring a target, renderer, and stream.
 export { createGFMStream, type GFMStreamOptions } from "./streams/gfm-stream";

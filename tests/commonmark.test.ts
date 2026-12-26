@@ -1,11 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { createCommonMarkStream } from "../src/index";
+import { createCommonMarkStream, type CommonMarkRendererConfig } from "../src/index";
 import { makeTestDom, writeAll } from "./helpers";
 
-async function render(markdown: string): Promise<string> {
+async function renderWith(
+  markdown: string,
+  config: CommonMarkRendererConfig | undefined,
+): Promise<string> {
   const { document, target, html } = makeTestDom();
-  await writeAll(createCommonMarkStream({ container: target, document }), [markdown]);
+  await writeAll(createCommonMarkStream({ container: target, document, config }), [markdown]);
   return html();
+}
+
+async function render(markdown: string): Promise<string> {
+  return renderWith(markdown, undefined);
 }
 
 describe("commonmark blocks", () => {
@@ -96,11 +103,17 @@ describe("commonmark inlines", () => {
     await expect(render("\\*literal\\*\n")).resolves.toBe("<p>*literal*</p>");
   });
 
-  it("escapes raw HTML while decoding entities in text", async () => {
-    await expect(render("<script>alert(1)</script>\n")).resolves.toBe(
+  it("sanitizes raw HTML by default", async () => {
+    await expect(render("<script>alert(1)</script>\n")).resolves.toBe("");
+    await expect(render("<span>&amp;</span>\n")).resolves.toBe("<p>&amp;</p>");
+  });
+
+  it("escapes raw HTML in escape mode while decoding entities in text", async () => {
+    const config: CommonMarkRendererConfig = { sanitizer: { mode: "escape" } };
+    await expect(renderWith("<script>alert(1)</script>\n", config)).resolves.toBe(
       "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>",
     );
-    await expect(render("<span>&amp;</span>\n")).resolves.toBe(
+    await expect(renderWith("<span>&amp;</span>\n", config)).resolves.toBe(
       "<p>&lt;span&gt;&amp;&lt;/span&gt;</p>",
     );
   });
@@ -118,15 +131,24 @@ describe("link destination allowlist", () => {
     await expect(render("![a](/pic.png)\n")).resolves.toContain('src="/pic.png"');
   });
 
-  it("allows mailto links but keeps GFM-only xmpp destinations literal", async () => {
+  it("allows mailto and safe schemes, keeping escape mode GFM-only xmpp", async () => {
     await expect(render("[a](mailto:x@y.z)\n")).resolves.toBe(
       '<p><a href="mailto:x@y.z">a</a></p>',
     );
     await expect(render("<x@y.z>\n")).resolves.toBe(
       '<p><a href="mailto:x@y.z">x@y.z</a></p>',
     );
-    await expect(render("[a](xmpp:x@y.z)\n")).resolves.toBe("<p>a</p>");
-    await expect(render("<xmpp:x@y.z>\n")).resolves.toBe("<p>&lt;xmpp:x@y.z&gt;</p>");
+    await expect(render("[a](xmpp:x@y.z)\n")).resolves.toBe(
+      '<p><a href="xmpp:x@y.z">a</a></p>',
+    );
+    await expect(render("<xmpp:x@y.z>\n")).resolves.toBe(
+      '<p><a href="xmpp:x@y.z">xmpp:x@y.z</a></p>',
+    );
+    const escape: CommonMarkRendererConfig = { sanitizer: { mode: "escape" } };
+    await expect(renderWith("[a](xmpp:x@y.z)\n", escape)).resolves.toBe("<p>a</p>");
+    await expect(renderWith("<xmpp:x@y.z>\n", escape)).resolves.toBe(
+      "<p>&lt;xmpp:x@y.z&gt;</p>",
+    );
   });
 
   it("keeps disallowed destinations literal", async () => {
@@ -135,7 +157,13 @@ describe("link destination allowlist", () => {
     await expect(render("[a](data:text/html,x)\n")).resolves.toBe("<p>a</p>");
     await expect(render("[a](foo:bar)\n")).resolves.toBe("<p>a</p>");
     await expect(render("![a](javascript:alert(1))\n")).resolves.toBe("<p>a</p>");
-    await expect(render("<irc://x.y/z>\n")).resolves.toBe("<p>&lt;irc://x.y/z&gt;</p>");
+    await expect(render("<irc://x.y/z>\n")).resolves.toBe(
+      '<p><a href="irc://x.y/z">irc://x.y/z</a></p>',
+    );
+    const escape: CommonMarkRendererConfig = { sanitizer: { mode: "escape" } };
+    await expect(renderWith("<irc://x.y/z>\n", escape)).resolves.toBe(
+      "<p>&lt;irc://x.y/z&gt;</p>",
+    );
   });
 
   it("catches encoded schemes", async () => {

@@ -269,18 +269,49 @@ opt-in strategy for custom renderers, not the default.
 
 ### 4.7 Sanitization duty
 
-Sanitization is the renderer's job: anything untrusted
-passed through — raw HTML, link and image targets — MUST
-be filtered before calling the target, which never filters
-(§3.8). Current status, stated honestly: link and image
-targets pass through an allowlist (`http:`, `https:`, and
-`mailto:` in both flavors, `xmpp:` in GFM only, schemeless
-paths, queries, and fragments — §7.6), with other schemes
-staying literal; raw HTML is
-escaped (§7.7) rather than passing through at all. Full
-filtering — HTML passthrough plus further schemes — is
-the integrated-sanitizer roadmap item; until then, no
-built-in output path may be described as safe.
+Sanitization is the renderer's job and is integrated into
+parsing: raw HTML tokens and link/image destinations are
+filtered as they are recognized, before calling the target,
+which never filters (§3.8). There is no separate sanitizer
+pass over rendered output.
+
+Each built-in renderer config carries `sanitizer`:
+`{ mode?: "sanitize" | "escape" | "bypass"; allow?: Record<string,
+readonly string[] | true> }`. Mode defaults to `"sanitize"`:
+
+- `"sanitize"`: raw HTML is tokenized and filtered. Tags and
+  attributes the markdown renderer itself emits are always
+  allowed; other tags and attributes are opt-in through
+  `allow`. The special `allow["*"]` entry lists attributes
+  allowed on every allowed tag (for example `class` or `id`),
+  still subject to URL checking for URL-bearing attributes. A
+  disallowed tag is dropped while its content
+  stays (except raw-text/dangerous tags — `script`, `style`,
+  `textarea`, `title`, `xmp`, `iframe`, `noembed`, `noframes`,
+  `plaintext` — whose content is dropped too). Comments,
+  processing instructions, declarations, and CDATA are
+  unrepresentable in the element target and are dropped.
+  URL attributes (`href`, `src`, and other URL-bearing
+  attributes when opted in) pass an allowlist of safe schemes
+  (schemeless paths, queries, and fragments plus `http:`,
+  `https:`, `mailto:`, `tel:`, `sms:`, `ftp:`, `ftps:`,
+  `irc:`, `ircs:`, `xmpp:`, `matrix:`, `magnet:`, `webcal:`);
+  scheme detection is defensive against entity and control
+  obfuscation. Markdown link and image destinations use the
+  same allowlist in this mode.
+- `"escape"`: preserves the previous behavior — raw HTML is
+  not recognized and stays literal text, and destinations use
+  the legacy allowlist (§7.6).
+- `"bypass"`: raw HTML tags and attributes pass through
+  unfiltered (comments, processing instructions,
+  declarations, and CDATA are still dropped as
+  unrepresentable), and URL scheme filtering is skipped for
+  both raw HTML and markdown destinations.
+
+`CommonMarkRendererConfig` and `GFMRendererConfig` are
+independent config types; both carry the shared
+`SanitizerConfig` shape. Sanitizer decisions live in one
+internal policy module (§11).
 
 ### 4.8 Third-party renderer checklist
 
@@ -465,7 +496,8 @@ extending them.
   options; CommonMark keeps them literal.
 - The state holds a container stack (quotes, lists with
   their items), at most one open leaf (paragraph, code,
-  fence, or reference candidate), and defined references.
+  fence, HTML block, or reference candidate), and defined
+  references.
 - Base precedence per line: an open fence consumes the
   line first; otherwise open containers match outer to
   inner, then a blank remainder takes the blank path, an
@@ -477,13 +509,16 @@ extending them.
   with a pending header candidate decided before
   classification.
 - Classification order for a fresh remainder: quote
-  opener, ATX heading, fence opener, setext underline by
-  an open paragraph, rule, list item, reference start,
-  indented code, otherwise paragraph text. A GFM pipe line
-  becomes a held table header candidate (on its own or as
-  the trailing line of an open paragraph); CommonMark
-  treats it as paragraph text. Order matters: `- - -`
-  is a rule, not a list, because rules are tested first.
+  opener, ATX heading, fence opener, HTML block opener
+  (types 1–6 interrupt a paragraph; type 7 only when no
+  paragraph is open; disabled in `escape` mode), setext
+  underline by an open paragraph, rule, list item,
+  reference start, indented code, otherwise paragraph text.
+  A GFM pipe line becomes a held table header candidate
+  (on its own or as the trailing line of an open paragraph);
+  CommonMark treats it as paragraph text. Order matters:
+  `- - -` is a rule, not a list, because rules are tested
+  first.
 - Sibling items resolve during container matching, so a
   same-list marker reopens the item whatever follows it;
   deeper same-list markers nest instead (§7.5).
@@ -584,8 +619,16 @@ The parser emits structural pieces in document order:
   following lines with no blank between; the first
   definition of a label wins and emits `refDef`.
   Failed candidates fall back to paragraph text.
-- There are no HTML blocks: tag-looking lines are
-  paragraph text (§7.7).
+- HTML blocks (CommonMark §4.6 types 1–7) are recognized
+  in `sanitize` and `bypass` modes; in `escape` mode
+  tag-looking lines stay paragraph text. Types 1–5 end on
+  their closing pattern (`</script>`/`</pre>`/`</style>`/
+  `</textarea>`, `-->`, `?>`, `>`, `]]>`); types 6–7 end at
+  a blank line or an unmatched container. Type 7 requires a
+  complete tag alone on the line and cannot interrupt a
+  paragraph. Block content is raw HTML (no markdown parsing)
+  and is held back until the block completes. Unmatched
+  containers end the block like fences.
 
 Output mapping: heading → `h1`–`h6`, paragraph → `p`,
 fence and code → `pre` > `code` (plus
@@ -663,18 +706,31 @@ literal.
   definitions. Links never nest; images may contain
   them. A link whose label is undefined stays literal
   and re-resolves if its definition arrives later
-  (§7.3). Destinations allow only `http:`, `https:`, `mailto:`,
-  and (GFM only) `xmpp:`, plus schemeless paths, queries, and
-  fragments; other schemes keep their children without the
-  anchor (§7.7).
+  (§7.3). Destinations are checked by the sanitizer mode
+  (§4.7): `sanitize` uses the safe-scheme allowlist,
+  `escape` keeps the legacy `http:`/`https:`/`mailto:` plus
+  GFM `xmpp:` allowlist, and `bypass` skips scheme checks;
+  schemeless paths, queries, and fragments always pass.
+  Disallowed destinations keep their children without the
+  anchor.
 - Images: `![alt](dest)` forms matching links; `alt`
-  is the plain label text. The destination allowlist
+  is the plain label text. The destination policy
   matches links; disallowed images keep their alt
   text.
 - Autolinks: `<scheme:...>` (2–32 character scheme)
-  links for `http:`, `https:`, and `mailto:`, plus `xmpp:` in
-  GFM only; email `<user@host>` forms link via `mailto:`;
-  other angle-bracket forms stay literal (§7.7).
+  links when the sanitizer allows the scheme; email
+  `<user@host>` forms link via `mailto:`; other
+  angle-bracket forms stay literal (§7.7).
+- Raw HTML (inline): in `sanitize` and `bypass` modes,
+  open tags, closing tags, comments, processing
+  instructions, declarations, and CDATA sections are
+  recognized at `<` before autolinks. Allowed tags and
+  attributes become element nodes during parsing;
+  disallowed tags are dropped (raw-text tags drop their
+  content too), and comments/PI/declarations/CDATA are
+  dropped as unrepresentable. `escape` mode keeps the
+  previous behavior: only autolinks are recognized and
+  other tag shapes stay literal text.
 - Extended autolinks (GFM): bare `www.` domains, `http:`
   and `https:` URLs, emails, and `mailto:`/`xmpp:`
   protocols follow §6.6. Boundary checks run against the
@@ -695,23 +751,26 @@ The following are specified current behavior, not bugs
 to fix ad hoc. Each is future work with the exact rule
 to replace:
 
-- Raw HTML is escaped, never passed through: tag
-  shapes in any position stay literal text, so HTML
-  blocks and inline tags never form and tag content
-  stays parsable. Entities still decode in text. The
-  conformance suites pin the affected examples —
-  including the GFM disallowed-tag filter (§12); they
-  leave the pin lists as support lands with the
-  integrated sanitizer (§13).
-- Link destinations allow only `http:`, `https:`, `mailto:`,
-  and (GFM only) `xmpp:`, plus schemeless paths, queries, and
-  fragments; other schemes stay literal (§7.6). The
-  suites pin the remaining exotic-scheme examples
-  (§12); more schemes come with the integrated sanitizer
-  (§13).
+- Under the default `sanitize` mode, raw HTML survives only
+  for tags and attributes in the markdown-tag allowlist or
+  opted in through `allow`. Unlisted tags are stripped while
+  keeping their text (raw-text tags drop their content), and
+  unlisted attributes are dropped. Comments, processing
+  instructions, declarations, and CDATA are unrepresentable in
+  the element target and are dropped in `sanitize` and
+  `bypass` modes. Malformed or cross-construct raw HTML can
+  also produce a different tree than a browser's full HTML
+  parser (the target has no comments or raw-HTML nodes). The
+  conformance suites pin the remaining affected examples
+  (§12).
+- Scheme handling in `sanitize` mode is an allowlist:
+  `http:`, `https:`, `mailto:`, `tel:`, `sms:`, `ftp:`,
+  `ftps:`, `irc:`, `ircs:`, `xmpp:`, `matrix:`, `magnet:`,
+  and `webcal:`, plus schemeless paths, queries, and
+  fragments; other schemes stay literal (§7.6). The suites
+  pin the remaining exotic-scheme examples (§12).
 - Footnoting is not implemented: footnotes are a GitHub
   extension outside GFM 0.29 and stay literal text.
-- Link and image targets are unsanitized (§4.7).
 
 ## 8. DOM targets
 
@@ -838,13 +897,15 @@ Further rules:
   exists (no renderer utility has been needed yet, so
   the module does not exist).
 - Built-in sanitization policy lives in one internal
-  module, `renderers/internal/sanitizer.ts`: destination
-  cleaning (`cleanUrl`), the scheme allowlist
-  (`isAllowedUrl`), their combined `sanitizeUrl`, and
-  raw-HTML escaping (`escapeRawHtml`, currently a dummy
-  escaping every tag per §4.7 and §7.7). New sanitization
-  decisions go there so the integrated sanitizer (§13)
-  swaps one module instead of changing the parsers.
+  module, `renderers/internal/sanitizer.ts`: normalized
+  `SanitizerPolicy` creation, the markdown-tag and attribute
+  allowlists, URL destination cleaning (`cleanUrl`), legacy
+  scheme checks (`isAllowedUrl`), safe-scheme checks, and HTML
+  attribute filtering helpers. Raw HTML scanning/tokenization
+  lives in `renderers/internal/html.ts`. Public sanitizer
+  config types (`SanitizerConfig`, `SanitizerMode`,
+  `SanitizerAllow`) are exported from the barrel and shared by
+  both independent renderer config interfaces.
 - Generated parser data tables
   (`src/renderers/internal/parser/entities.ts` for the
   WHATWG named-entity list and `unicode-tables.ts` for
@@ -896,13 +957,15 @@ Further rules:
   final output.
 - CommonMark conformance: `tests/spec-conformance`
   runs the 652 spec examples under whole, per-line,
-  and split writes. Raw-HTML and non-allowlisted-scheme
-  deviations stay pinned (§7.7); the suite fails if a
-  pin starts matching.
+  and split writes. Examples that diverge only because the
+  default sanitizer strips unallowed raw HTML, drops
+  unrepresentable nodes, or rejects non-allowlisted schemes
+  stay pinned (§7.7); the suite fails if a pin starts
+  matching.
 - GFM conformance: `tests/gfm-conformance` runs the 677
   GFM 0.29 spec examples under the same three chunkings.
   Raw HTML, disallowed-tag filter, and non-allowlisted
-  scheme examples stay pinned (§7.7); pre-extension
+  scheme deviations stay pinned (§7.7); pre-extension
   autolink examples stay pinned as overrides because
   GFM's autolink extension changes them. The suite fails
   if a pin starts matching.
@@ -942,9 +1005,6 @@ Open — needs design plus pilots before finalizing:
 - Extensions: decoration hooks first, then syntax
   rules piloted against real constructs (spoiler,
   accordion) — hooks alone cannot add syntax.
-- Integrated sanitizer: helper-first, then wired
-  into the built-ins (§4.7), covering raw HTML
-  passthrough and further link schemes (§7.7).
 - Footnotes (a GitHub extension outside GFM 0.29):
   syntax and rendering undecided.
 

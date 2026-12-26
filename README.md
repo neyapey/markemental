@@ -13,7 +13,7 @@ Incremental markdown renderer for streamed content. Write markdown chunks as the
 
 - Streaming input: `write()` chunks as they arrive, `close()` the rest — or `pipeTo` a markdown text stream straight in.
 - Incremental rendering: tables commit row-by-row from the delimiter row on, and lists item-by-item, instead of waiting for the whole block.
-- Full CommonMark blocks and inlines — raw HTML is escaped rather than passed through — plus GFM tables, task lists, strikethrough, and extended autolinks via flavor factories.
+- Full CommonMark blocks and inlines, including integrated raw-HTML sanitization, plus GFM tables, task lists, strikethrough, and extended autolinks via flavor factories.
 - Frame-batched DOM writes when given a scheduler.
 - Custom renderers and targets through two small interfaces.
 
@@ -125,9 +125,34 @@ Three contracts:
 
 One stream renders one document: after `close`, render the next document with fresh instances all the way down.
 
+## Sanitization
+
+Raw HTML is parsed and sanitized while parsing; there is no separate sanitizer pass. The default mode is `sanitize`: tags the markdown renderer itself produces are always allowed, other tags and attributes are stripped unless opted in, and dangerous URL schemes stay rejected. Configure it through the renderer or stream options:
+
+```ts
+const stream = createGFMStream({
+  container,
+  document,
+  config: {
+    sanitizer: {
+      mode: "sanitize", // "sanitize" (default) | "escape" | "bypass"
+      allow: {
+        "*": ["class", "id"], // attributes allowed on every allowed tag
+        div: ["class"],
+        span: true,
+      },
+    },
+  },
+});
+```
+
+- `"sanitize"` — tokenize and filter raw HTML; allowlisted safe URL schemes only.
+- `"escape"` — the previous behavior: raw HTML stays literal text, legacy URL allowlist.
+- `"bypass"` — pass raw HTML through unfiltered and skip URL scheme filtering.
+
 ## MVP limitations
 
-Raw HTML is escaped rather than passed through. Links allow `http:`, `https:`, `mailto:`, paths, queries, and fragments, with GFM also allowing `xmpp:`; other destinations stay literal. Footnotes are not implemented.
+Under the default `sanitize` mode, unlisted raw-HTML tags are stripped (keeping their text unless they are raw-text tags such as `script` or `style`, whose content is dropped), comments and processing instructions are dropped, and link/image destinations allow `http:`, `https:`, `mailto:`, `tel:`, `sms:`, `ftp:`, `ftps:`, `irc:`, `ircs:`, `xmpp:`, `matrix:`, `magnet:`, `webcal:`, plus paths, queries, and fragments; other schemes stay literal. Footnotes are not implemented.
 
 ## Roadmap
 

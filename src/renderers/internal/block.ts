@@ -9,7 +9,7 @@
  *
  * @internal
  */
-export type BlockKind = "heading" | "paragraph" | "fence" | "code" | "rule";
+export type BlockKind = "heading" | "paragraph" | "fence" | "code" | "rule" | "html";
 
 /**
  * A parsed leaf block.

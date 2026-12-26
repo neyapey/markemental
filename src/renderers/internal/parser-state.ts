@@ -27,6 +27,8 @@ import {
   validLabelContent,
 } from "./parser/inline";
 import { normalizeLabel } from "./parser/text";
+import { htmlBlockEnds, matchHtmlBlockStart } from "./html";
+import type { SanitizerMode } from "../sanitizer";
 import type { Block } from "./block";
 import type { ParseFragment, TableAlignment } from "./fragments";
 
@@ -72,7 +74,8 @@ type Leaf =
   | { kind: "para"; lines: string[]; task?: { checked: boolean; rest?: string } }
   | { kind: "fence"; marker: string; length: number; indent: number; info: string; content: string[] }
   | { kind: "code"; lines: string[]; heldLines: string[] }
-  | { kind: "def"; lines: string[] };
+  | { kind: "def"; lines: string[] }
+  | { kind: "html"; type: number; lines: string[] };
 
 function paragraphBlock(leaf: Extract<Leaf, { kind: "para" }>): Block {
   const task = leaf.task;
@@ -106,8 +109,12 @@ export class BlockParserState {
 
   /**
    * @param emit - Receives parse fragments in document order.
+   * @param _getMode - Reads the active sanitizer mode.
    */
-  constructor(protected _emit: (fragment: ParseFragment) => void) {}
+  constructor(
+    protected _emit: (fragment: ParseFragment) => void,
+    protected _getMode: () => SanitizerMode = () => "sanitize",
+  ) {}
 
   /**
    * Feed one source line; completed fragments emit to the handler.
@@ -117,6 +124,10 @@ export class BlockParserState {
   addLine(line: string): void {
     if (this._leaf?.kind === "fence") {
       this._fenceLine(line);
+      return;
+    }
+    if (this._leaf?.kind === "html") {
+      this._htmlLine(line);
       return;
     }
     if (isBlankLine(line)) {
@@ -179,6 +190,54 @@ export class BlockParserState {
       if (indent > 0) consumeIndent(line, s, Math.min(fence.indent, indent));
     }
     fence.content.push(restText(line, s));
+  }
+
+  /**
+   * Feed a line to the open HTML block: matching containers strip prefixes;
+   * types 1–5 accept blank lines, while types 6–7 end at a blank line or an
+   * unmatched container. Types 1–5 end when their closing pattern appears.
+   *
+   * @param line - Next source line.
+   */
+  protected _htmlLine(line: string): void {
+    const leaf = this._leaf as Extract<Leaf, { kind: "html" }>;
+    const s = startScan();
+    const matched = this._matchContainers(line, s);
+    if (matched === SIBLING_DONE) return;
+    const blank = isBlankLine(line);
+    if (matched < this._frames.length) {
+      this._finalizeLeaf();
+      this._closeFrames(matched);
+      if (blank) this._blankLine(line);
+      else this._contentLine(line);
+      return;
+    }
+    if (blank && leaf.type >= 6) {
+      this._finalizeLeaf();
+      this._blankLine(line);
+      return;
+    }
+    const content = restText(line, s);
+    leaf.lines.push(content);
+    if (leaf.type <= 5 && htmlBlockEnds(leaf.type, content)) {
+      this._finalizeLeaf();
+    }
+  }
+
+  /**
+   * Open an HTML block leaf for a matched start line.
+   *
+   * @param line - Start line.
+   * @param s - Scan at the content start (container prefixes stripped).
+   * @param type - CommonMark HTML block type 1–7.
+   */
+  protected _startHtmlBlock(line: string, s: ScanState, type: number): void {
+    const content = restText(line, s);
+    if (type <= 5 && htmlBlockEnds(type, content)) {
+      this._emitBlock({ kind: "html", lines: [content] });
+      return;
+    }
+    this._leaf = { kind: "html", type, lines: [content] };
   }
 
   /**
@@ -297,7 +356,7 @@ export class BlockParserState {
       return false;
     }
     if (matched < this._frames.length) {
-      if (this._leaf?.kind === "para" && lazyContinues(line, s)) {
+      if (this._leaf?.kind === "para" && lazyContinues(line, s, this._getMode())) {
         this._leaf.lines.push(stripLeadingSpacesTabs(restText(line, s)));
         this._clearTrailingBlanks();
         return true;
@@ -365,6 +424,15 @@ export class BlockParserState {
     const offset = probe.offset;
     if (indent <= 3) {
       const code = line.charCodeAt(offset);
+      if (code === 60 && this._getMode() !== "escape") {
+        const htmlType = matchHtmlBlockStart(line, offset, this._leaf?.kind === "para");
+        if (htmlType !== null) {
+          this._closePara();
+          this._openInItem();
+          this._startHtmlBlock(line, s, htmlType);
+          return true;
+        }
+      }
       if (code === 62) {
         if (consumeQuoteMarkerAt(line, probe)) {
           this._closePara();
@@ -627,6 +695,8 @@ export class BlockParserState {
       this._emitBlock({ kind: "code", lines: leaf.lines });
     } else if (leaf.kind === "fence") {
       this._emitBlock({ kind: "fence", lines: leaf.content, language: firstInfoWord(leaf.info) });
+    } else if (leaf.kind === "html") {
+      this._emitBlock({ kind: "html", lines: leaf.lines });
     } else {
       const parsed = parseRefdef(leaf.lines, true);
       if (parsed.status === "complete") {
@@ -736,13 +806,16 @@ function isBlankRemainder(line: string, s: ScanState): boolean {
  * must not open a fence, heading, rule, setext underline, quote, or an
  * interrupting list item.
  */
-function lazyContinues(line: string, s: ScanState): boolean {
+function lazyContinues(line: string, s: ScanState, mode: SanitizerMode): boolean {
   const probe = cloneScan(s);
   const indent = consumeIndentRun(line, probe);
   if (probe.offset >= line.length) return false;
   if (indent > 3) return true;
   const offset = probe.offset;
   const code = line.charCodeAt(offset);
+  if (code === 60 && mode !== "escape") {
+    return matchHtmlBlockStart(line, offset, true) === null;
+  }
   if (code === 62) return false;
   if (code === 96 || code === 126) return matchFenceOpenAt(line, offset, indent) === null;
   if (code === 35) return matchHeadingAt(line, offset) === null;
@@ -1105,7 +1178,10 @@ export class GFMState extends BlockParserState {
     if (this.#table !== null) {
       const probe = cloneScan(s);
       const indent = consumeIndentRun(line, probe);
-      if (probe.offset >= line.length || startsBlockRemainder(line, probe, indent)) {
+      if (
+        probe.offset >= line.length ||
+        startsBlockRemainder(line, probe, indent, this._getMode())
+      ) {
         this.#closeTable();
       } else {
         const cells = splitTableRow(restText(line, probe));
@@ -1220,11 +1296,19 @@ function parseTaskMarker(text: string): { checked: boolean; rest: string } | nul
  * @param indent - Indentation columns consumed into `probe`.
  * @returns True when the remainder starts a block.
  */
-function startsBlockRemainder(line: string, probe: ScanState, indent: number): boolean {
+function startsBlockRemainder(
+  line: string,
+  probe: ScanState,
+  indent: number,
+  mode: SanitizerMode,
+): boolean {
   if (probe.offset >= line.length) return false;
   if (indent >= 4) return true;
   const offset = probe.offset;
   const code = line.charCodeAt(offset);
+  if (code === 60 && mode !== "escape") {
+    if (matchHtmlBlockStart(line, offset, false) !== null) return true;
+  }
   if (code === 62) {
     const quote = cloneScan(probe);
     if (consumeQuoteMarkerAt(line, quote)) return true;

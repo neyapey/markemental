@@ -2,6 +2,8 @@ import { HTMLTarget } from "../api/target";
 import { MarkdownRenderer } from "../api/renderer";
 import { CommonMarkState } from "./internal/parser-state";
 import { FragmentApplier } from "./internal/render-shared";
+import { createSanitizerPolicy, type SanitizerPolicy } from "./internal/sanitizer";
+import type { SanitizerConfig } from "./sanitizer";
 
 /**
  * Renderer for CommonMark.
@@ -23,6 +25,7 @@ import { FragmentApplier } from "./internal/render-shared";
 export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererConfig> {
   #target: HTMLTarget;
   #config: CommonMarkRendererConfig;
+  #policy: SanitizerPolicy;
   #state: CommonMarkState;
   #apply: FragmentApplier;
 
@@ -34,8 +37,17 @@ export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererCo
   constructor(target: HTMLTarget, config: CommonMarkRendererConfig = {}) {
     this.#target = target;
     this.#config = config;
-    this.#apply = new FragmentApplier(target, false, (label) => this.#state.getRef(label));
-    this.#state = new CommonMarkState((fragment) => this.#apply.apply(fragment));
+    this.#policy = createSanitizerPolicy(config.sanitizer, false);
+    this.#apply = new FragmentApplier(
+      target,
+      false,
+      (label) => this.#state.getRef(label),
+      this.#policy,
+    );
+    this.#state = new CommonMarkState(
+      (fragment) => this.#apply.apply(fragment),
+      () => this.#policy.mode,
+    );
   }
 
   /**
@@ -90,15 +102,17 @@ export class CommonMarkRenderer implements MarkdownRenderer<CommonMarkRendererCo
    */
   setConfig(config: CommonMarkRendererConfig): void {
     this.#config = config;
+    this.#policy = createSanitizerPolicy(config.sanitizer, false);
+    this.#apply.setSanitizer(this.#policy);
   }
 }
 
 /**
  * Config for {@link CommonMarkRenderer}.
  *
- * @remarks
- * Reserved for future renderer options.
- *
  * @public
  */
-export type CommonMarkRendererConfig = Record<string, never>;
+export interface CommonMarkRendererConfig {
+  /** Raw HTML and URL sanitization options. */
+  sanitizer?: SanitizerConfig;
+}

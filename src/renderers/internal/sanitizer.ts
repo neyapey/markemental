@@ -1,32 +1,257 @@
 /**
- * Dummy sanitizer for the built-in renderers.
+ * Built-in sanitization policy shared by the parser and renderers.
  *
  * @remarks
- * Mirrors existing output safety: destination URLs are cleaned and checked
- * against the scheme allowlist, and raw HTML is escaped rather than passed
- * through. Plain text needs no explicit escape here because the built-ins
- * write it as target text nodes. Replace these functions when the integrated
- * sanitizer lands (SPEC.md §4.7, §7.7).
- *
- * @internal
+ * Destination cleaning and scheme checks live here, along with the tag and
+ * attribute policy used while raw HTML is tokenized. The policy is applied as
+ * tokens are parsed; there is no separate sanitizer pass over rendered output.
  */
 
-import { escapeHTML } from "../../targets/utils";
+import type { SanitizerConfig, SanitizerMode } from "../sanitizer";
 import { isAsciiAlnumCp, isAsciiLetterCp } from "./parser/text";
 
 /**
- * Escape raw HTML instead of passing it through.
+ * A normalized sanitizer policy for one renderer configuration and flavor.
+ *
+ * @internal
+ */
+export interface SanitizerPolicy {
+  /** Active sanitization mode. */
+  readonly mode: SanitizerMode;
+  /** Whether the GFM flavor is active. */
+  readonly gfm: boolean;
+  /** Whether a raw HTML tag may be emitted. */
+  allowsTag(tag: string): boolean;
+  /** Whether an attribute may be emitted on a raw HTML tag. */
+  allowsAttr(tag: string, attr: string): boolean;
+  /** Whether an attribute carries a URL that needs scheme checking. */
+  isUrlAttr(attr: string): boolean;
+  /** Whether a decoded URL attribute value is allowed under the current mode. */
+  isUrlValueAllowed(attr: string, value: string): boolean;
+  /** Whether a complete link destination is allowed under the current mode. */
+  allowsDestination(dest: string): boolean;
+  /** Clean and validate a markdown link or image destination. */
+  sanitizeLinkDest(raw: string): string | null;
+}
+
+const MARKDOWN_TAGS_COMMONMARK = new Set([
+  "a",
+  "p",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "blockquote",
+  "ul",
+  "ol",
+  "li",
+  "pre",
+  "code",
+  "em",
+  "strong",
+  "img",
+  "br",
+  "hr",
+]);
+
+const MARKDOWN_TAGS_GFM = new Set([
+  ...MARKDOWN_TAGS_COMMONMARK,
+  "del",
+  "table",
+  "thead",
+  "tbody",
+  "tr",
+  "th",
+  "td",
+  "input",
+]);
+
+const DEFAULT_ATTRS: Record<string, readonly string[]> = {
+  a: ["href", "title"],
+  img: ["src", "alt", "title"],
+  code: ["class"],
+  ol: ["start"],
+  th: ["align"],
+  td: ["align"],
+  input: ["type", "checked", "disabled"],
+};
+
+const URL_ATTRS = new Set([
+  "href",
+  "src",
+  "action",
+  "formaction",
+  "poster",
+  "background",
+  "cite",
+  "xlink:href",
+  "srcset",
+]);
+
+const SAFE_URL_SCHEMES = [
+  "http",
+  "https",
+  "mailto",
+  "tel",
+  "sms",
+  "ftp",
+  "ftps",
+  "irc",
+  "ircs",
+  "xmpp",
+  "matrix",
+  "magnet",
+  "webcal",
+];
+
+/**
+ * Create the normalized policy for a renderer config.
+ *
+ * @param config - Renderer sanitizer config.
+ * @param gfm - Whether the GFM flavor defaults apply.
+ * @returns The normalized policy.
+ */
+export function createSanitizerPolicy(
+  config: SanitizerConfig | undefined,
+  gfm: boolean,
+): SanitizerPolicy {
+  const source: SanitizerConfig = config ?? {};
+  const mode: SanitizerMode =
+    source.mode === "escape" || source.mode === "bypass" ? source.mode : "sanitize";
+  const markdownTags = gfm ? MARKDOWN_TAGS_GFM : MARKDOWN_TAGS_COMMONMARK;
+  const extraTags = new Map<string, true | Set<string>>();
+  const rawAllow = source.allow;
+  if (rawAllow !== undefined && rawAllow !== null && typeof rawAllow === "object") {
+    for (const key of Object.keys(rawAllow)) {
+      const value = rawAllow[key];
+      const tag = key.toLowerCase();
+      if (value === true) {
+        extraTags.set(tag, true);
+      } else if (Array.isArray(value)) {
+        const attrs = new Set<string>();
+        for (const attr of value) attrs.add(String(attr).toLowerCase());
+        extraTags.set(tag, attrs);
+      }
+    }
+  }
+
+  const allowsTag = (tag: string): boolean => {
+    if (mode === "bypass") return true;
+    if (markdownTags.has(tag)) return true;
+    return extraTags.has(tag);
+  };
+  const allowsAttr = (tag: string, attr: string): boolean => {
+    if (mode === "bypass") return true;
+    const defaults = DEFAULT_ATTRS[tag];
+    if (defaults !== undefined && defaults.includes(attr)) return true;
+    const extra = extraTags.get(tag);
+    if (extra instanceof Set && extra.has(attr)) return true;
+    const wildcard = extraTags.get("*");
+    return wildcard instanceof Set && wildcard.has(attr);
+  };
+  const isUrlAttr = (attr: string): boolean => URL_ATTRS.has(attr);
+  const isUrlValueAllowed = (attr: string, value: string): boolean => {
+    if (mode === "bypass") return true;
+    if (attr === "srcset") {
+      for (const candidate of value.split(",")) {
+        const url = candidate.trim().split(/\s+/, 1)[0] ?? "";
+        if (!urlAllowsMode(url, gfm, mode)) return false;
+      }
+      return true;
+    }
+    return urlAllowsMode(value, gfm, mode);
+  };
+  const allowsDestination = (dest: string): boolean => urlAllowsMode(dest, gfm, mode);
+  const sanitizeLinkDest = (raw: string): string | null => {
+    const cleaned = cleanUrl(raw);
+    return urlAllowsMode(cleaned, gfm, mode) ? cleaned : null;
+  };
+
+  return {
+    mode,
+    gfm,
+    allowsTag,
+    allowsAttr,
+    isUrlAttr,
+    isUrlValueAllowed,
+    allowsDestination,
+    sanitizeLinkDest,
+  };
+}
+
+function urlAllowsMode(value: string, gfm: boolean, mode: SanitizerMode): boolean {
+  if (mode === "bypass") return true;
+  if (mode === "escape") return isAllowedUrl(value, gfm);
+  return isAllowedSafeUrl(value);
+}
+
+function schemeEquals(value: string, start: number, end: number, lower: string): boolean {
+  if (end - start !== lower.length) return false;
+  for (let k = 0; k < lower.length; k++) {
+    if ((value.charCodeAt(start + k) | 0x20) !== lower.charCodeAt(k)) return false;
+  }
+  return true;
+}
+
+/**
+ * Whether a value is schemeless or uses one of the safe sanitize-mode schemes.
  *
  * @remarks
- * Dummy implementation of the current policy: no raw HTML is allowed, so
- * markup is escaped for literal display. Replace with tag and attribute
- * filtering when the integrated sanitizer lands (SPEC.md §4.7, §7.7).
- *
- * @param raw - Raw HTML text.
- * @returns The escaped text.
+ * Follows browser URL parsing closely enough for safety checks: leading C0
+ * controls and spaces are skipped and ASCII tabs and line breaks are removed
+ * before the scheme is compared. The common no-control path compares scheme
+ * characters directly without allocating a lowercase string.
  */
-export function escapeRawHtml(raw: string): string {
-  return escapeHTML(raw);
+function isAllowedSafeUrl(value: string): boolean {
+  const len = value.length;
+  let i = 0;
+  while (i < len) {
+    const cp = value.charCodeAt(i);
+    if (cp <= 0x20 || cp === 0x7f) {
+      i++;
+      continue;
+    }
+    break;
+  }
+  if (i >= len || !isAsciiLetterCp(value.charCodeAt(i))) return true;
+  const start = i;
+  i++;
+  let normalized: string | null = null;
+  while (i < len) {
+    const cp = value.charCodeAt(i);
+    if (cp === 0x3a) {
+      if (normalized === null) {
+        for (const scheme of SAFE_URL_SCHEMES) {
+          if (schemeEquals(value, start, i, scheme)) return true;
+        }
+        return false;
+      }
+      return SAFE_URL_SCHEMES.includes(normalized);
+    }
+    if (cp === 0x09 || cp === 0x0a || cp === 0x0d) {
+      if (normalized === null) normalized = value.slice(start, i).toLowerCase();
+      i++;
+      continue;
+    }
+    if (
+      (cp >= 0x41 && cp <= 0x5a) ||
+      (cp >= 0x61 && cp <= 0x7a) ||
+      (cp >= 0x30 && cp <= 0x39) ||
+      cp === 0x2b ||
+      cp === 0x2e ||
+      cp === 0x2d
+    ) {
+      if (normalized !== null) {
+        normalized += String.fromCharCode(cp >= 0x41 && cp <= 0x5a ? cp + 32 : cp);
+      }
+      i++;
+      continue;
+    }
+    return true;
+  }
+  return true;
 }
 
 const URL_SAFE_TABLE = new Uint8Array(128);
@@ -92,15 +317,9 @@ export function cleanUrl(url: string): string {
 }
 
 /**
- * Whether a cleaned destination may link: `http:`, `https:`, and `mailto:`,
- * plus `xmpp:` when GFM is enabled, or schemeless paths, queries, and
- * fragments. Anything else stays literal text until the sanitizer supports it
- * (SPEC.md §7.7).
- *
- * @remarks
- * Runs on the `cleanUrl` output — the exact `href`/`src` value — so
- * encoded controls and whitespace cannot smuggle a scheme past the
- * scan the way browsers would parse them.
+ * Whether a cleaned destination may link under the legacy allowlist:
+ * `http:`, `https:`, and `mailto:`, plus `xmpp:` when GFM is enabled, or
+ * schemeless paths, queries, and fragments.
  *
  * @param url - Cleaned destination text.
  * @param gfm - Whether GFM-only schemes are enabled.
@@ -148,17 +367,4 @@ export function isAllowedUrl(url: string, gfm = false): boolean {
     i++;
   }
   return true;
-}
-
-/**
- * Clean a destination and check it against the scheme allowlist.
- *
- * @param url - Decoded destination text.
- * @param gfm - Whether GFM-only schemes are enabled.
- * @returns The cleaned destination when allowed, or `null` when it must stay
- * literal.
- */
-export function sanitizeUrl(url: string, gfm = false): string | null {
-  const cleaned = cleanUrl(url);
-  return isAllowedUrl(cleaned, gfm) ? cleaned : null;
 }

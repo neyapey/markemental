@@ -257,9 +257,11 @@ describe("gfm extended autolinks", () => {
       "<p><a href=\"MAILTO:FOO@BAR.BAZ\">MAILTO:FOO@BAR.BAZ</a></p>",
     );
     await expect(renderGfm("<irc://foo.bar:2233/baz>\n")).resolves.toBe(
-      "<p>&lt;irc://foo.bar:2233/baz&gt;</p>",
+      "<p><a href=\"irc://foo.bar:2233/baz\">irc://foo.bar:2233/baz</a></p>",
     );
-    await expect(renderGfm("[x](irc://foo.bar)\n")).resolves.toBe("<p>x</p>");
+    await expect(renderGfm("[x](irc://foo.bar)\n")).resolves.toBe(
+      "<p><a href=\"irc://foo.bar\">x</a></p>",
+    );
   });
 });
 
