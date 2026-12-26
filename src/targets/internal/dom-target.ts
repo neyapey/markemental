@@ -4,20 +4,27 @@ import { HTMLTarget, NodeId, UnknownNodeError, UnsupportedAttributesError } from
 const EMPTY_ATTRS: Record<string, string> = {};
 
 /**
- * Throw when attributes were requested but the DOM cannot set them.
+ * Apply attributes to a freshly created node, rejecting unsupported DOMs.
  *
  * @param tag - Tag the attributes were requested on.
  * @param node - Freshly created node.
  * @param attrs - Requested attributes.
  */
-function assertAttributesSupported(
+function applyAttributes(
   tag: string,
   node: DOMNodeLike,
   attrs: Record<string, string>,
 ): void {
   if (attrs === EMPTY_ATTRS) return;
-  if (Object.keys(attrs).length > 0 && typeof node.setAttribute !== "function") {
-    throw new UnsupportedAttributesError(tag, attrs);
+  const setAttribute = node.setAttribute;
+  if (typeof setAttribute !== "function") {
+    for (const name in attrs) {
+      if (Object.hasOwn(attrs, name)) throw new UnsupportedAttributesError(tag, attrs);
+    }
+    return;
+  }
+  for (const name in attrs) {
+    if (Object.hasOwn(attrs, name)) setAttribute.call(node, name, attrs[name] as string);
   }
 }
 
@@ -177,10 +184,7 @@ export class DOMTarget implements HTMLTarget {
   #appendElement(parent: NodeId | null, tag: string, attrs: Record<string, string>): NodeId {
     const parentEntry = parent === null ? null : this.#must(parent);
     const node = this.#doc.createElement(tag);
-    assertAttributesSupported(tag, node, attrs);
-    if (attrs !== EMPTY_ATTRS) {
-      for (const [name, value] of Object.entries(attrs)) node.setAttribute?.(name, value);
-    }
+    applyAttributes(tag, node, attrs);
     const attachTo = parentEntry === null ? this.#container : parentEntry.node;
     attachTo.appendChild(node);
     return this.#store(node, parent);
@@ -201,10 +205,7 @@ export class DOMTarget implements HTMLTarget {
     if ((parent as NodeId | null) === null) throw new TypeError("Cannot prepend to the top level: pass a node id");
     const entry = this.#must(parent);
     const node = this.#doc.createElement(tag);
-    assertAttributesSupported(tag, node, attrs);
-    if (attrs !== EMPTY_ATTRS) {
-      for (const [name, value] of Object.entries(attrs)) node.setAttribute?.(name, value);
-    }
+    applyAttributes(tag, node, attrs);
     const kids = entry.node.childNodes;
     entry.node.insertBefore(node, kids.length > 0 ? kids[0] : null);
     return this.#store(node, parent);
@@ -213,10 +214,7 @@ export class DOMTarget implements HTMLTarget {
   #replaceWithEmpty(oldId: NodeId, tag: string, attrs: Record<string, string>): NodeId {
     const old = this.#must(oldId);
     const node = this.#doc.createElement(tag);
-    assertAttributesSupported(tag, node, attrs);
-    if (attrs !== EMPTY_ATTRS) {
-      for (const [name, value] of Object.entries(attrs)) node.setAttribute?.(name, value);
-    }
+    applyAttributes(tag, node, attrs);
     const attachTo = old.parent === null ? this.#container : this.#must(old.parent).node;
     attachTo.replaceChild(node, old.node);
     this.#retire(oldId);
