@@ -1,6 +1,8 @@
 import { NAMED_ENTITIES } from "./entities";
 import { UNICODE_PUNCT_RANGES, UNICODE_SPACE_SEPARATORS } from "./unicode-tables";
 
+const ENTITY_TEXT: Record<string, string> = Object.assign(Object.create(null), NAMED_ENTITIES);
+
 const ASCII_LETTER_TABLE = new Uint8Array(128);
 for (let c = 0x41; c <= 0x5a; c++) ASCII_LETTER_TABLE[c] = 1;
 for (let c = 0x61; c <= 0x7a; c++) ASCII_LETTER_TABLE[c] = 1;
@@ -189,8 +191,9 @@ export function matchEntity(text: string, amp: number): EntityMatch | null {
   while (ASCII_ALNUM_TABLE[text.charCodeAt(end)] === 1) end++;
   if (end === after || text.charCodeAt(end) !== 0x3b) return null;
   const name = text.slice(after, end);
-  if (!Object.hasOwn(NAMED_ENTITIES, name)) return null;
-  return { text: NAMED_ENTITIES[name], end: end + 1 };
+  const replacement = ENTITY_TEXT[name];
+  if (replacement === undefined) return null;
+  return { text: replacement, end: end + 1 };
 }
 
 /**

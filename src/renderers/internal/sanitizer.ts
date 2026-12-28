@@ -197,8 +197,6 @@ const URL_ATTRS = new Set([
   "classid",
 ]);
 
-const URL_LIST_ATTRS = new Set(["ping", "archive"]);
-
 const SAFE_URL_SCHEMES = [
   "http",
   "https",
@@ -287,7 +285,7 @@ export function createSanitizerPolicy(
       if (attr === "srcset" || attr === "imagesrcset") {
         return srcsetAllows(value, checkUrl);
       }
-      if (URL_LIST_ATTRS.has(attr)) return urlListAllows(value, checkUrl);
+      if (attr === "ping" || attr === "archive") return urlListAllows(value, checkUrl);
       return checkUrl(value);
     };
     allowsDestination = checkUrl;
