@@ -186,6 +186,14 @@ it is told to. It MUST NOT filter, validate, or normalize them
 beyond what the underlying DOM does natively. Sanitization is
 the renderer's duty (§4.7).
 
+Renderers hand targets decoded text and attribute values, not
+HTML source. Built-in DOM targets use `createElement`,
+`createTextNode`, and `setAttribute` directly. A custom target
+that serializes to HTML MUST escape both text and every
+attribute value (for example with the public `escapeHTML`
+helper); concatenating decoded values into HTML is unsafe
+because entity-encoded inputs can re-parse as active markup.
+
 ### 3.9 Error contract
 
 Target misuse reports as `UnknownNodeError` (unknown or
@@ -283,22 +291,30 @@ readonly string[] | true> }`. Mode defaults to `"sanitize"`:
   attributes the markdown renderer itself emits are always
   allowed; other tags and attributes are opt-in through
   `allow`. The special `allow["*"]` entry lists attributes
-  allowed on every allowed tag (for example `class` or `id`),
-  still subject to URL checking for URL-bearing attributes. A
-  disallowed tag is dropped while its content
-  stays (except raw-text/dangerous tags — `script`, `style`,
-  `textarea`, `title`, `xmp`, `iframe`, `noembed`, `noframes`,
-  `plaintext` — whose content is dropped too). Comments,
+  allowed on every allowed tag (for example `class`),
+  still subject to URL checking for URL-bearing attributes.
+  The dangerous raw-text tags (`script`, `style`, `textarea`,
+  `title`, `xmp`, `iframe`, `noembed`, `noframes`,
+  `plaintext`) and the unsafe attributes event handlers
+  (`on*`), `style`, and `srcdoc` are never enabled through
+  `allow`: such entries are ignored. A disallowed tag is
+  dropped while its content stays (except the dangerous
+  raw-text tags, whose content is dropped too). Comments,
   processing instructions, declarations, and CDATA are
   unrepresentable in the element target and are dropped.
-  URL attributes (`href`, `src`, and other URL-bearing
-  attributes when opted in) pass an allowlist of safe schemes
-  (schemeless paths, queries, and fragments plus `http:`,
-  `https:`, `mailto:`, `tel:`, `sms:`, `ftp:`, `ftps:`,
-  `irc:`, `ircs:`, `xmpp:`, `matrix:`, `magnet:`, `webcal:`);
-  scheme detection is defensive against entity and control
-  obfuscation. Markdown link and image destinations use the
-  same allowlist in this mode.
+  URL attributes (`href`, `src`, `action`, `formaction`,
+  `poster`, `background`, `cite`, `xlink:href`, `data`,
+  `longdesc`, `manifest`, `usemap`, `profile`, `icon`,
+  `codebase`, `classid`, `srcset`, `imagesrcset`, `ping`, and
+  `archive`) pass an allowlist of safe schemes (schemeless
+  paths, queries, and fragments plus `http:`, `https:`,
+  `mailto:`, `tel:`, `sms:`, `ftp:`, `ftps:`, `irc:`, `ircs:`,
+  `xmpp:`, `matrix:`, `magnet:`, `webcal:`); every candidate
+  of list-valued `srcset`/`imagesrcset` and every entry of
+  `ping`/`archive` is checked, and scheme detection is
+  defensive against entity and control obfuscation. Markdown
+  link and image destinations use the same allowlist in this
+  mode.
 - `"escape"`: preserves the previous behavior — raw HTML is
   not recognized and stays literal text, and destinations use
   the legacy allowlist (§7.6).
@@ -312,6 +328,16 @@ readonly string[] | true> }`. Mode defaults to `"sanitize"`:
 independent config types; both carry the shared
 `SanitizerConfig` shape. Sanitizer decisions live in one
 internal policy module (§11).
+
+Sanitization is tag/attribute-name- and scheme-based, and
+`allow` is trusted configuration. The default allowlist is
+not a general HTML sanitizer: opting into `id` or `name`
+permits DOM clobbering, other opted-in tags or attributes can
+still enable UI redress, navigation, or network requests,
+and `http:`/`https:` destinations are allowed by design.
+`bypass` disables filtering entirely. Output safety relies on
+the target applying decoded values through DOM APIs or
+escaping them (§3.8).
 
 ### 4.8 Third-party renderer checklist
 

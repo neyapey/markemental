@@ -6,6 +6,7 @@ import {
   createGFMStream,
   type CommonMarkRendererConfig,
   type GFMRendererConfig,
+  type SanitizerAllow,
 } from "../src/index";
 import { makeTestDom, writeAll } from "./helpers";
 import { chunkings } from "./html-tree";
@@ -160,6 +161,93 @@ describe("allow configuration", () => {
     await expect(
       renderCommonMark('<div href="javascript:alert(1)">x</div>\n', config),
     ).resolves.toBe("<div>x</div>");
+  });
+
+  it("never allows dangerous raw-text tags through allow", async () => {
+    const config: CommonMarkRendererConfig = {
+      sanitizer: {
+        allow: {
+          script: true,
+          style: true,
+          iframe: ["src"],
+          textarea: true,
+        },
+      },
+    };
+    await expect(renderCommonMark("<script>alert(1)</script>\n", config)).resolves.toBe("");
+    await expect(renderCommonMark("<style>p{color:red}</style>\n", config)).resolves.toBe("");
+    await expect(renderCommonMark('<iframe src="https://x.y">fallback</iframe>\n', config)).resolves.toBe(
+      "",
+    );
+    await expect(renderCommonMark("<textarea>hi</textarea>\n", config)).resolves.toBe("");
+  });
+
+  it("never allows unsafe attributes through allow", async () => {
+    const config: CommonMarkRendererConfig = {
+      sanitizer: {
+        allow: {
+          "*": ["onclick", "style", "srcdoc", "class"],
+          a: ["onmouseover", "style", "srcdoc"],
+          div: ["onclick", "style", "id"],
+        },
+      },
+    };
+    const anchor = await renderCommonMark(
+      '<a href="https://x.y" onclick="x" style="color:red" srcdoc="<script>x</script>" class="c">x</a>\n',
+      config,
+    );
+    expect(anchor).toContain('class="c"');
+    expect(anchor).toContain('href="https://x.y"');
+    expect(anchor).not.toContain("onclick");
+    expect(anchor).not.toContain("style");
+    expect(anchor).not.toContain("srcdoc");
+    const div = await renderCommonMark(
+      '<div id="d" class="c" onclick="x" style="color:red">x</div>\n',
+      config,
+    );
+    expect(div).toContain('id="d"');
+    expect(div).toContain('class="c"');
+    expect(div).not.toContain("onclick");
+    expect(div).not.toContain("style");
+  });
+
+  it("handles allow entries named like object prototype properties", async () => {
+    const allow: SanitizerAllow = {};
+    allow["constructor"] = ["class"];
+    allow["toString"] = true;
+    const config: CommonMarkRendererConfig = { sanitizer: { allow } };
+    await expect(renderCommonMark('<constructor class="x">a</constructor>\n', config)).resolves.toBe(
+      '<p><constructor class="x">a</constructor></p>',
+    );
+    await expect(renderCommonMark("<toString>b</toString>\n", config)).resolves.toBe(
+      "<p><tostring>b</tostring></p>",
+    );
+  });
+
+  it("checks additional URL attributes and list entries", async () => {
+    const config: CommonMarkRendererConfig = {
+      sanitizer: { allow: { object: ["data"], a: ["ping"], img: ["imagesrcset"] } },
+    };
+    const objectBlocked = await renderCommonMark(
+      '<object data="javascript:alert(1)">x</object>\n',
+      config,
+    );
+    expect(objectBlocked).toBe("<p><object>x</object></p>");
+    const objectAllowed = await renderCommonMark(
+      '<object data="https://x.y/z">x</object>\n',
+      config,
+    );
+    expect(objectAllowed).toContain('data="https://x.y/z"');
+    const ping = await renderCommonMark(
+      '<a href="https://x.y" ping="https://a.b javascript:alert(1)">x</a>\n',
+      config,
+    );
+    expect(ping).not.toContain("javascript");
+    const srcset = await renderCommonMark(
+      '<img src="/a.png" imagesrcset="https://x.y/a 1x, javascript:alert(1) 2x">\n',
+      config,
+    );
+    expect(srcset).not.toContain("javascript");
   });
 
   it("cannot remove tags the markdown renderer itself emits", async () => {

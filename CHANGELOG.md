@@ -21,6 +21,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reduced attribute-application overhead in the synchronous DOM target by avoiding per-element attribute key and entry allocations. Rendering behavior and public API are unchanged.
 - Improved sanitizer and raw-HTML scanning performance across `sanitize`, `escape`, and `bypass` modes through canonical tag and attribute matching, table-based character scanning, faster entity decoding and URL cleaning, and reduced per-token allocation. Rendering behavior and public API are unchanged.
 
+### Fixed
+
+- Entity names matching inherited object properties (for example `&constructor;` and `&toString;`) now stay literal instead of expanding to function text or throwing during inline parsing.
+- `sanitizer.allow` tag entries named like inherited object properties (for example `constructor` or `toString`) no longer crash renderer construction.
+
+### Security
+
+- **BREAKING:** `sanitizer.allow` no longer enables dangerous raw-text tags (`script`, `style`, `iframe`, `textarea`, `title`, `xmp`, `noembed`, `noframes`, `plaintext`) or unsafe attributes (`on*` event handlers, `style`, `srcdoc`); entries for them are ignored, and dangerous tag content remains dropped.
+- URL scheme checking now covers additional URL-bearing attributes (`data`, `longdesc`, `manifest`, `usemap`, `profile`, `icon`, `codebase`, `classid`, `imagesrcset`, `ping`, `archive`), with every `srcset`/`imagesrcset` candidate and every `ping`/`archive` entry checked individually.
+
 ## [0.8.1] - 2026-12-25
 
 ### Changed

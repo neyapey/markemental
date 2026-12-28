@@ -103,6 +103,11 @@ describe("commonmark inlines", () => {
     await expect(render("\\*literal\\*\n")).resolves.toBe("<p>*literal*</p>");
   });
 
+  it("keeps entity names matching object prototype properties literal", async () => {
+    await expect(render("&constructor;\nfoo\n")).resolves.toBe("<p>&amp;constructor;\nfoo</p>");
+    await expect(render("&toString;\n")).resolves.toBe("<p>&amp;toString;</p>");
+  });
+
   it("sanitizes raw HTML by default", async () => {
     await expect(render("<script>alert(1)</script>\n")).resolves.toBe("");
     await expect(render("<span>&amp;</span>\n")).resolves.toBe("<p>&amp;</p>");

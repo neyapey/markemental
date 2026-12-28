@@ -158,6 +158,22 @@ const DEFAULT_ATTRS: Record<string, readonly string[]> = {
   input: ["type", "checked", "disabled"],
 };
 
+const DANGEROUS_TAGS = new Set([
+  "script",
+  "style",
+  "textarea",
+  "title",
+  "xmp",
+  "iframe",
+  "noembed",
+  "noframes",
+  "plaintext",
+]);
+
+function isForbiddenAttr(name: string): boolean {
+  return name === "style" || name === "srcdoc" || name.startsWith("on");
+}
+
 const URL_ATTRS = new Set([
   "href",
   "src",
@@ -168,7 +184,20 @@ const URL_ATTRS = new Set([
   "cite",
   "xlink:href",
   "srcset",
+  "imagesrcset",
+  "ping",
+  "archive",
+  "data",
+  "longdesc",
+  "manifest",
+  "usemap",
+  "profile",
+  "icon",
+  "codebase",
+  "classid",
 ]);
+
+const URL_LIST_ATTRS = new Set(["ping", "archive"]);
 
 const SAFE_URL_SCHEMES = [
   "http",
@@ -209,16 +238,20 @@ export function createSanitizerPolicy(
     for (const key of Object.keys(rawAllow)) {
       const value = rawAllow[key];
       const tag = key.toLowerCase();
-      allowedTags.add(tag);
+      const wildcard = tag === "*";
+      if (!wildcard && !DANGEROUS_TAGS.has(tag)) allowedTags.add(tag);
       if (value === true) {
-        if (tag === "*") wildcardAttrs ??= new Set();
+        if (wildcard) wildcardAttrs ??= new Set();
       } else if (Array.isArray(value)) {
         const attrs = new Set<string>();
-        for (const attr of value) attrs.add(String(attr).toLowerCase());
-        if (tag === "*") {
+        for (const attr of value) {
+          const name = String(attr).toLowerCase();
+          if (!isForbiddenAttr(name)) attrs.add(name);
+        }
+        if (wildcard) {
           wildcardAttrs ??= new Set();
           for (const attr of attrs) wildcardAttrs.add(attr);
-        } else {
+        } else if (!DANGEROUS_TAGS.has(tag)) {
           extraAttrs.set(tag, attrs);
         }
       }
@@ -227,7 +260,7 @@ export function createSanitizerPolicy(
   const allowedAttrs = new Map<string, SanitizerAttrSet>();
   if (!bypass) {
     for (const tag of allowedTags) {
-      const defaults = DEFAULT_ATTRS[tag];
+      const defaults = Object.hasOwn(DEFAULT_ATTRS, tag) ? DEFAULT_ATTRS[tag] : undefined;
       const extra = extraAttrs.get(tag);
       if ((defaults === undefined || defaults.length === 0) && extra === undefined && wildcardAttrs === null) {
         continue;
@@ -247,29 +280,20 @@ export function createSanitizerPolicy(
     isUrlValueAllowed = () => true;
     allowsDestination = () => true;
     sanitizeLinkDest = (raw: string): string => cleanUrl(raw);
-  } else if (mode === "escape") {
-    isUrlValueAllowed = (attr: string, value: string): boolean => {
-      if (attr === "srcset") {
-        return srcsetAllows(value, (url) => isAllowedUrl(url, gfm));
-      }
-      return isAllowedUrl(value, gfm);
-    };
-    allowsDestination = (dest: string): boolean => isAllowedUrl(dest, gfm);
-    sanitizeLinkDest = (raw: string): string | null => {
-      const cleaned = cleanUrl(raw);
-      return isAllowedUrl(cleaned, gfm) ? cleaned : null;
-    };
   } else {
+    const checkUrl: (url: string) => boolean =
+      mode === "escape" ? (url) => isAllowedUrl(url, gfm) : isAllowedSafeUrl;
     isUrlValueAllowed = (attr: string, value: string): boolean => {
-      if (attr === "srcset") {
-        return srcsetAllows(value, isAllowedSafeUrl);
+      if (attr === "srcset" || attr === "imagesrcset") {
+        return srcsetAllows(value, checkUrl);
       }
-      return isAllowedSafeUrl(value);
+      if (URL_LIST_ATTRS.has(attr)) return urlListAllows(value, checkUrl);
+      return checkUrl(value);
     };
-    allowsDestination = isAllowedSafeUrl;
+    allowsDestination = checkUrl;
     sanitizeLinkDest = (raw: string): string | null => {
       const cleaned = cleanUrl(raw);
-      return isAllowedSafeUrl(cleaned) ? cleaned : null;
+      return checkUrl(cleaned) ? cleaned : null;
     };
   }
 
@@ -292,6 +316,16 @@ function srcsetAllows(
   for (const candidate of value.split(",")) {
     const url = candidate.trim().split(/\s+/, 1)[0] ?? "";
     if (!checkUrl(url)) return false;
+  }
+  return true;
+}
+
+function urlListAllows(
+  value: string,
+  checkUrl: (url: string) => boolean,
+): boolean {
+  for (const part of value.split(/\s+/)) {
+    if (part !== "" && !checkUrl(part)) return false;
   }
   return true;
 }

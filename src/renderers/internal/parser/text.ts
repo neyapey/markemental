@@ -188,9 +188,9 @@ export function matchEntity(text: string, amp: number): EntityMatch | null {
   let end = after;
   while (ASCII_ALNUM_TABLE[text.charCodeAt(end)] === 1) end++;
   if (end === after || text.charCodeAt(end) !== 0x3b) return null;
-  const replacement = NAMED_ENTITIES[text.slice(after, end)];
-  if (replacement === undefined) return null;
-  return { text: replacement, end: end + 1 };
+  const name = text.slice(after, end);
+  if (!Object.hasOwn(NAMED_ENTITIES, name)) return null;
+  return { text: NAMED_ENTITIES[name], end: end + 1 };
 }
 
 /**

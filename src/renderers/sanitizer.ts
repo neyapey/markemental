@@ -18,8 +18,16 @@ export type SanitizerMode = "sanitize" | "escape" | "bypass";
  * Keys are tag names and values are either `true` to allow the tag with no
  * extra attributes or an array of attribute names to allow on that tag. The
  * special key `"*"` lists attributes allowed on every allowed tag (for
- * example `{ "*": ["class", "id"] }`). Tags and attributes the markdown
- * renderer produces itself are always allowed.
+ * example `{ "*": ["class"] }`). Tags and attributes the markdown renderer
+ * produces itself are always allowed.
+ *
+ * Dangerous raw-text tags (`script`, `style`, `iframe`, `textarea`, `title`,
+ * `xmp`, `noembed`, `noframes`, `plaintext`) and unsafe attributes (`on*`
+ * event handlers, `style`, `srcdoc`) are ignored even when listed.
+ *
+ * Treat this allowlist as trusted configuration: allowing `id` or `name`
+ * enables DOM clobbering, and other opted-in tags or attributes can still
+ * enable UI redress, navigation, or network requests.
  *
  * @public
  */
