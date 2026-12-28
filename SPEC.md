@@ -1019,6 +1019,13 @@ evidence overturning the rationale:
   with the create/attach split (§3.1).
 - `insertBefore` / positional ops, `prependText`: no
   user exists.
+- `innerHTML` / `appendHTML` (raw-source HTML insertion) on
+  `HTMLTarget`: not planned. They cannot return a node id,
+  and accepting unvalidated or broken HTML would force the
+  renderer to parse/validate it anyway while leaving opaque,
+  untracked subtrees outside the id lifecycle (§3.5) and
+  undermining target portability. Raw-output concerns for
+  string serialization belong in the string-target design.
 - Capabilities query: eager throws cover the single
   case (attribute support, §3.9).
 - Renderer metadata channel (titles, TOC, link lists):
@@ -1033,7 +1040,8 @@ evidence overturning the rationale:
 
 Open — needs design plus pilots before finalizing:
 
-- A built-in string/collector target.
+- A built-in string/collector target (SSR); its raw-HTML
+  handling and escaping rules still need design and pilots.
 - Extensions: decoration hooks first, then syntax
   rules piloted against real constructs (spoiler,
   accordion) — hooks alone cannot add syntax.
