@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-28
+
 ### Added
 
 - Integrated sanitizer: raw HTML blocks (CommonMark types 1–7) and inline raw HTML are tokenized and filtered during parsing, with no separate sanitizer pass. Tags and attributes the markdown renderers emit are always allowed; other tags and attributes are opt-in through `sanitizer.allow`, with per-tag attribute whitelists and a `"*"` key whose attributes are allowed on every allowed tag. Raw-text tags such as `script` and `style` drop their content when disallowed, and comments, processing instructions, declarations, and CDATA are dropped.
@@ -82,7 +84,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Baseline: this changelog starts at the current version. Earlier changes are not reconstructed here; see the git history.
 
-[Unreleased]: https://github.com/neyapey/markemental/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/neyapey/markemental/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/neyapey/markemental/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/neyapey/markemental/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/neyapey/markemental/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/neyapey/markemental/compare/v0.7.0...v0.7.1

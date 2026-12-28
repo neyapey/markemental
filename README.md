@@ -165,7 +165,7 @@ Under the default `sanitize` mode, unlisted raw-HTML tags are stripped (keeping 
 - [x] MVP
 - [x] Full CommonMark implementation
 - [x] Full GFM implementation
-- [ ] Integrated sanitizer (in progress)
+- [x] Integrated sanitizer
 - [ ] Server-side rendering support
 - [ ] Client side rendering support
 - [ ] HTMX support
