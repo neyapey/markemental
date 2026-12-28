@@ -285,7 +285,8 @@ pass over rendered output.
 
 Each built-in renderer config carries `sanitizer`:
 `{ mode?: "sanitize" | "escape" | "bypass"; allow?: Record<string,
-readonly string[] | true> }`. Mode defaults to `"sanitize"`:
+readonly string[] | true>; allowUnsafeHtml?: boolean }`. Mode
+defaults to `"sanitize"` and `allowUnsafeHtml` defaults to `false`:
 
 - `"sanitize"`: raw HTML is tokenized and filtered. Tags and
   attributes the markdown renderer itself emits are always
@@ -297,7 +298,10 @@ readonly string[] | true> }`. Mode defaults to `"sanitize"`:
   `title`, `xmp`, `iframe`, `noembed`, `noframes`,
   `plaintext`) and the unsafe attributes event handlers
   (`on*`), `style`, and `srcdoc` are never enabled through
-  `allow`: such entries are ignored. A disallowed tag is
+  `allow` unless `allowUnsafeHtml: true`: otherwise such entries
+  are ignored. With `allowUnsafeHtml: true`, those entries apply
+  like any other `allow` entry, for callers that trust their
+  input. A disallowed tag is
   dropped while its content stays (except the dangerous
   raw-text tags, whose content is dropped too). Comments,
   processing instructions, declarations, and CDATA are
@@ -335,9 +339,11 @@ not a general HTML sanitizer: opting into `id` or `name`
 permits DOM clobbering, other opted-in tags or attributes can
 still enable UI redress, navigation, or network requests,
 and `http:`/`https:` destinations are allowed by design.
-`bypass` disables filtering entirely. Output safety relies on
-the target applying decoded values through DOM APIs or
-escaping them (§3.8).
+`allowUnsafeHtml: true` removes the guard on dangerous tags and
+unsafe attributes and is only for trusted input. `bypass`
+disables filtering entirely. Output safety relies on the
+target applying decoded values through DOM APIs or escaping
+them (§3.8).
 
 ### 4.8 Third-party renderer checklist
 

@@ -211,6 +211,43 @@ describe("allow configuration", () => {
     expect(div).not.toContain("style");
   });
 
+  it("allows dangerous entries when allowUnsafeHtml is true", async () => {
+    const config: CommonMarkRendererConfig = {
+      sanitizer: {
+        allowUnsafeHtml: true,
+        allow: {
+          script: true,
+          style: true,
+          iframe: ["srcdoc"],
+          "*": ["onclick"],
+          div: ["style"],
+        },
+      },
+    };
+    await expect(renderCommonMark("<script>alert(1)</script>\n", config)).resolves.toBe(
+      "<script>alert(1)</script>",
+    );
+    await expect(renderCommonMark("<style>p{color:red}</style>\n", config)).resolves.toBe(
+      "<style>p{color:red}</style>",
+    );
+    const iframe = await renderCommonMark(
+      '<iframe srcdoc="<script>alert(1)</script>"></iframe>\n',
+      config,
+    );
+    expect(iframe).toContain("srcdoc=");
+    const div = await renderCommonMark(
+      '<div onclick="x" style="color:red" id="ignored">t</div>\n',
+      config,
+    );
+    expect(div).toContain('onclick="x"');
+    expect(div).toContain('style="color:red"');
+    expect(div).not.toContain("id=");
+    // Dangerous unlocks only explicitly listed entries, not arbitrary tags.
+    await expect(renderCommonMark('<span onclick="x">t</span>\n', config)).resolves.toBe(
+      "<p>t</p>",
+    );
+  });
+
   it("handles allow entries named like object prototype properties", async () => {
     const allow: SanitizerAllow = {};
     allow["constructor"] = ["class"];

@@ -23,7 +23,8 @@ export type SanitizerMode = "sanitize" | "escape" | "bypass";
  *
  * Dangerous raw-text tags (`script`, `style`, `iframe`, `textarea`, `title`,
  * `xmp`, `noembed`, `noframes`, `plaintext`) and unsafe attributes (`on*`
- * event handlers, `style`, `srcdoc`) are ignored even when listed.
+ * event handlers, `style`, `srcdoc`) are ignored even when listed, unless
+ * `SanitizerConfig.allowUnsafeHtml` is enabled.
  *
  * Treat this allowlist as trusted configuration: allowing `id` or `name`
  * enables DOM clobbering, and other opted-in tags or attributes can still
@@ -43,4 +44,12 @@ export interface SanitizerConfig {
   mode?: SanitizerMode;
   /** Additional raw-HTML tags and attributes to allow. */
   allow?: SanitizerAllow;
+  /**
+   * Allow unsafe raw-HTML entries listed in `allow`.
+   * Defaults to `false`. Enabling this permits dangerous raw-text tags
+   * (`script`, `style`, `iframe`, and others), unsafe attributes (`on*`
+   * event handlers, `style`, `srcdoc`), and other entries that are otherwise
+   * ignored; only use it with trusted input.
+   */
+  allowUnsafeHtml?: boolean;
 }

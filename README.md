@@ -146,9 +146,11 @@ const stream = createGFMStream({
 });
 ```
 
-- `"sanitize"` — tokenize and filter raw HTML; allowlisted safe URL schemes only. Dangerous raw-text tags (`script`, `style`, `iframe`, `textarea`, `title`, `xmp`, `noembed`, `noframes`, `plaintext`) and unsafe attributes (`on*` event handlers, `style`, `srcdoc`) are never enabled through `allow`; entries for them are ignored. URL-bearing attributes are scheme-checked, including every `srcset`/`imagesrcset` candidate and every `ping`/`archive` entry.
+- `"sanitize"` — tokenize and filter raw HTML; allowlisted safe URL schemes only. Dangerous raw-text tags (`script`, `style`, `iframe`, `textarea`, `title`, `xmp`, `noembed`, `noframes`, `plaintext`) and unsafe attributes (`on*` event handlers, `style`, `srcdoc`) are never enabled through `allow` unless `allowUnsafeHtml: true`; otherwise entries for them are ignored. URL-bearing attributes are scheme-checked, including every `srcset`/`imagesrcset` candidate and every `ping`/`archive` entry.
 - `"escape"` — the previous behavior: raw HTML stays literal text, legacy URL allowlist.
 - `"bypass"` — pass raw HTML through unfiltered and skip URL scheme filtering. Not for untrusted input.
+
+`allowUnsafeHtml: true` (default `false`) lets `allow` opt into the otherwise ignored dangerous raw-text tags and unsafe attributes, for callers that trust their input.
 
 `allow` is trusted configuration, not a general HTML sanitizer: the policy is tag/attribute-name- and scheme-based. Opting into `id` or `name` enables DOM clobbering; other opted-in tags or attributes can still enable UI redress, navigation, or network requests, and `http:`/`https:` destinations are allowed by design. If you render through a custom string-serializing target, escape all text and attribute values (for example with `escapeHTML`); the built-in DOM targets assign them through DOM APIs directly.
 

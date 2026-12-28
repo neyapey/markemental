@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Integrated sanitizer: raw HTML blocks (CommonMark types 1–7) and inline raw HTML are tokenized and filtered during parsing, with no separate sanitizer pass. Tags and attributes the markdown renderers emit are always allowed; other tags and attributes are opt-in through `sanitizer.allow`, with per-tag attribute whitelists and a `"*"` key whose attributes are allowed on every allowed tag. Raw-text tags such as `script` and `style` drop their content when disallowed, and comments, processing instructions, declarations, and CDATA are dropped.
-- `CommonMarkRendererConfig` and `GFMRendererConfig` are now independent config interfaces, each carrying `sanitizer?: { mode?: "sanitize" | "escape" | "bypass"; allow?: Record<string, readonly string[] | true> }`. Exported `SanitizerConfig`, `SanitizerMode`, and `SanitizerAllow` types.
+- `sanitizer.allowUnsafeHtml?: boolean` (default `false`): when `true`, `sanitizer.allow` can opt into dangerous raw-text tags (`script`, `style`, `iframe`, `textarea`, `title`, `xmp`, `noembed`, `noframes`, `plaintext`) and unsafe attributes (`on*` event handlers, `style`, `srcdoc`) for trusted input.
+- `CommonMarkRendererConfig` and `GFMRendererConfig` are now independent config interfaces, each carrying `sanitizer?: { mode?: "sanitize" | "escape" | "bypass"; allow?: Record<string, readonly string[] | true>; allowUnsafeHtml?: boolean }`. Exported `SanitizerConfig`, `SanitizerMode`, and `SanitizerAllow` types.
 - Sanitizer test suite covering default sanitization, opt-in allowlists, URL scheme filtering/obfuscation, HTML block types, all three modes, GFM defaults, `setConfig` switching, holdback, and chunking invariance.
 
 ### Changed
@@ -28,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **BREAKING:** `sanitizer.allow` no longer enables dangerous raw-text tags (`script`, `style`, `iframe`, `textarea`, `title`, `xmp`, `noembed`, `noframes`, `plaintext`) or unsafe attributes (`on*` event handlers, `style`, `srcdoc`); entries for them are ignored, and dangerous tag content remains dropped.
+- **BREAKING:** `sanitizer.allow` no longer enables dangerous raw-text tags (`script`, `style`, `iframe`, `textarea`, `title`, `xmp`, `noembed`, `noframes`, `plaintext`) or unsafe attributes (`on*` event handlers, `style`, `srcdoc`) unless `sanitizer.allowUnsafeHtml: true` is set; otherwise entries for them are ignored, and dangerous tag content remains dropped.
 - URL scheme checking now covers additional URL-bearing attributes (`data`, `longdesc`, `manifest`, `usemap`, `profile`, `icon`, `codebase`, `classid`, `imagesrcset`, `ping`, `archive`), with every `srcset`/`imagesrcset` candidate and every `ping`/`archive` entry checked individually.
 
 ## [0.8.1] - 2026-12-25

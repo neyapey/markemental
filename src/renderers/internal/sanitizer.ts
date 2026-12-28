@@ -228,6 +228,7 @@ export function createSanitizerPolicy(
   const mode: SanitizerMode =
     source.mode === "escape" || source.mode === "bypass" ? source.mode : "sanitize";
   const bypass = mode === "bypass";
+  const allowUnsafeHtml = source.allowUnsafeHtml === true;
   const allowedTags = new Set(mode === "sanitize" || mode === "escape" ? (gfm ? MARKDOWN_TAGS_GFM : MARKDOWN_TAGS_COMMONMARK) : []);
   const extraAttrs = new Map<string, Set<string>>();
   let wildcardAttrs: Set<string> | null = null;
@@ -237,19 +238,19 @@ export function createSanitizerPolicy(
       const value = rawAllow[key];
       const tag = key.toLowerCase();
       const wildcard = tag === "*";
-      if (!wildcard && !DANGEROUS_TAGS.has(tag)) allowedTags.add(tag);
+      if (!wildcard && (allowUnsafeHtml || !DANGEROUS_TAGS.has(tag))) allowedTags.add(tag);
       if (value === true) {
         if (wildcard) wildcardAttrs ??= new Set();
       } else if (Array.isArray(value)) {
         const attrs = new Set<string>();
         for (const attr of value) {
           const name = String(attr).toLowerCase();
-          if (!isForbiddenAttr(name)) attrs.add(name);
+          if (allowUnsafeHtml || !isForbiddenAttr(name)) attrs.add(name);
         }
         if (wildcard) {
           wildcardAttrs ??= new Set();
           for (const attr of attrs) wildcardAttrs.add(attr);
-        } else if (!DANGEROUS_TAGS.has(tag)) {
+        } else if (allowUnsafeHtml || !DANGEROUS_TAGS.has(tag)) {
           extraAttrs.set(tag, attrs);
         }
       }
